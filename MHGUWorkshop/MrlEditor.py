@@ -1,53 +1,3 @@
-# -*- coding: utf-8 -*-
-"""
-MrlEditor —— 怪物猎人 GU / MT Framework `.mrl` 材质文件编辑器
-=============================================================
-
-独立程序 (Python 3.8+ / 仅用标准库 tkinter, 免安装第三方库)。
-
-用法
-----
-    python MrlEditor.py                 # 打开图形界面
-    python MrlEditor.py 文件.mrl        # 直接打开某个文件
-    python MrlEditor.py --selftest      # 自检 (解析/回写/预设)
-    python MrlEditor.py --anim 文件.mrl [材质] [--mfx AppShaderPackage.mfx]   # 看材质动画
-    python MrlEditor.py --anim-copy 文件.mrl 源材质 目标材质 [输出.mrl]        # 复制动画块
-    python MrlEditor.py --check 文件.mrl 文件.mod     # 材质名链接检查 (游戏里显示不显示)
-
-.mrl 结构 (由 12 份实机材质逆向得到, 5 个文件全部验证)
---------------------------------------------------------
-    0x00  char magic[4] "MRL\\0"
-    0x04  u32 版本 (=34)
-    0x08  u32 材质数
-    0x0C  u32 贴图数
-    0x10  u32 文件哈希
-    0x14  u32 贴图区偏移
-    0x18  u32 材质描述表偏移
-
-    贴图区 (每项 76 字节): u32 哈希, u32, u32, char 名字[64]
-
-    材质描述表 (每项 60 字节):
-        +0x00 u32 名字哈希      +0x04 u32 参数集哈希 (决定用哪套 shader 参数)
-        +0x08 u32 数据块大小     +0x0C..0x1C 5 个哈希
-        +0x34 u32 数据块偏移
-
-    材质数据块 (每 0x320 字节):
-        前 0x154 字节 = 二进制区
-        后 115 个 float = 参数区
-
-实测结论 (重要)
-----------------
-* **115 个 float 在 5 个文件里几乎完全相同**, 只有 6 个会变:
-    [7][8][9]   0 或 1     —— 疑似 "自发光/无光照" 开关 (三个一组)
-    [79][80][81] 0 或 0.4  —— 疑似自阴影/环境遮蔽强度 (三个一组)
-  其余 float 是固定默认值。
-* 材质差异主要体现在 **描述表的参数集哈希** 上 (12 个材质有 12 个不同的哈希)。
-
-因此本工具的"预设"就是一组已知的 flag 组合 + 可选的哈希替换。
-**注意**: 这 6 个 float 的视觉效果我没有在游戏里逐一确认过, 只确认了
-"它们是唯一会变的字段"。请先备份原文件再试。
-"""
-
 import base64
 import json
 import os
@@ -63,35 +13,10 @@ TEX_SZ = 76
 DESC_SZ = 60
 DATA_SZ = 0x320
 BIN_SZ = 0x154
-NFLOAT = (DATA_SZ - BIN_SZ) // 4      # 115
-#: 贴图条目第 0 个 u32 的恒定值 —— 53092 个条目**全部**是它, 与槽位无关
+NFLOAT = (DATA_SZ - BIN_SZ) // 4
+
 TEX_HASH = 0x241F5DEB
 
-#: 会变化的 float 索引
-# ============================================================
-# 参数槽位表
-# ============================================================
-#
-# ★ 第五轮重大修正: 参数名**不再是推断**, 而是从 MFX 的常量缓冲定义里解出来的真名。
-#
-# 依据 (mrl_tool\dump_cbmaterial_full.mjs, mrl_tool\dump_all_cbs.mjs):
-#   MFX 条目 [531] "CBMaterial" 定义 7 个字段, 覆盖 float[0..27], 互不重叠
-#   (与该条目头部记录的字段数 0x07 吻合):
-#       fDiffuseColor(3)@0  fTransparency(1)@3  fReflectiveColor(3)@4
-#       fTransparencyVolume(1)@7  fUVTransform(4)@8
-#       fUVTransform2(4)@16  fUVTransform3(4)@24
-#   与 MRL 参数块前 28 个 float **按下标直接对应**, 已在 L2 材质上验证:
-#       MRL[3] = 1.0 (72% 的材质)  -> fTransparency 不透明 ✔
-#       MRL[4..6] = (1,1,1)        -> fReflectiveColor ✔
-#       MRL[16..19] = MRL[24..27] = (1,0,0,1) -> UV 变换未启用时的单位值 ✔
-#
-# ⚠ 修正记录 (2026-11): 早期版本按"连续变化的下标会合并成一段"来猜分组, 得到
-#   「颜色A = [3,4,5]」「自发光 = [7,8,9]」——**都是错的**, 它们各自横跨了两个
-#   互不相关的字段 (实测 corr([7],[8]) = 0.003, corr([7],[9]) = 0.000)。
-#   用户当时在游戏里看到的"=1 过曝泛光", 实际是把 fTransparencyVolume 和
-#   fUVTransform 一起写坏了, 不是存在什么"自发光开关"。
-#
-# 列格式: (起始下标, 个数, 名字, 类型, 真实取值范围, 游戏内取值种数, 证据)
 PARAM_SLOTS = [
     (0, 3, "fDiffuseColor 漫反射色", "color", (0.0, 4.0), 8,
      "MFX CBMaterial float[0..2]; 63% 的材质是 (0,0,0), 其余为调色板预设"),
@@ -107,7 +32,7 @@ PARAM_SLOTS = [
      "MFX CBMaterial float[16..19]; 未启用时 = (1,0,0,1)"),
     (24, 4, "fUVTransform3 UV变换3", "vector", (-10.0, 10.0), 9,
      "MFX CBMaterial float[24..27]; 未启用时 = (1,0,0,1)"),
-    # ---- float[28] 之后: MFX 里 CBMaterial 只覆盖到 27, 后面还没对上真名 ----
+
     (36, 3, "未命名[36..38]", "color", (0.0, 1.0), 74,
      "游戏里会变 (1.0/0.9/0.8), 但尚未在 MFX 里对上名字"),
     (63, 3, "未命名[63..65]", "color", (0.0, 1.0), 91, "同上 (0.5/0.2/0.6)"),
@@ -118,45 +43,24 @@ PARAM_SLOTS = [
     (83, 3, "未命名[83..85]", "color", (0.0, 1.0), 130, "同上 (0/0.5/1)"),
 ]
 
-#: 真名所对应的 flag 等级。CBMaterial 的字段布局只在这个等级上验证过。
-#: 实测 (locate_cb_joint.mjs, 各等级 4000~6000 个样本, 四个语义锚点全中率):
-#:     L1 (111 float): 最佳偏移 S=4, 但锚点只中 2/4 -> 布局不同
-#:     L2 (115 float): 最佳偏移 S=0, 四锚点全中 72.6%  ✔ 就是这个
-#:     L4 (123 float): 最佳偏移 S=8, 锚点只中 2/4 -> 布局不同
-#: 原因: 等级本身就是"着色器排列", 不同排列的材质常量缓冲布局不同。
 PARAM_SLOTS_LEVEL = 2
 
-#: 老名字, 保留兼容 (⚠ 这两个定义是错的, 仅为不破坏旧调用而留着)
 IDX_UNLIT = (7, 8, 9)
 IDX_SHADOW = (79, 80, 81)
 
-
 def slot_names_reliable(flag):
-    """该材质的参数槽位名是否可信 (只对 PARAM_SLOTS_LEVEL 成立)."""
     return ((flag & 0xF00) == 0x300) and (((flag & 0x0F0) >> 4) == PARAM_SLOTS_LEVEL)
 
-
-
-# ============================================================
-# 解析 / 回写
-# ============================================================
-
-
-# ---------------- 统一配色 ----------------
 PALETTE = dict(bg="#1f1f24", panel="#26262c", fg="#e6e6ea",
                field="#33333a", sel="#4b3a78", dim="#9aa0aa")
 
-
 def set_palette(pal):
-    """由工坊/主题切换调用。"""
     if pal:
         for k in ("bg", "panel", "fg", "field", "sel"):
             if k in pal and pal[k]:
                 PALETTE[k] = pal[k]
 
-
 def paint(widget):
-    """把 tk.* 控件（tk 没有全局样式）刷成深色。ttk 交给全局 style。"""
     stack = [widget]
     while stack:
         w = stack.pop()
@@ -186,14 +90,8 @@ def paint(widget):
         except Exception:
             pass
 
-
-
-
-# 当前正在编辑的 MrlFile（工坊回读时用）
 ACTIVE_FILE = None
 
-
-# 备份策略：'single'=单个 .bak | 'none' | 'stamp'
 BACKUP_MODE = 'single'
 
 class Material(object):
@@ -207,14 +105,12 @@ class Material(object):
         self.extra_hashes = [0] * 5
         self.floats = [0.0] * NFLOAT
         self.binary = b""
-        #: 参数区原始字节 + 被改动的下标.
-        #: 必须记录"脏"下标: 参数区里有 NaN, 把读出的 nan 重新 pack 回去会变成
-        #: 另一种 NaN 位模式, 导致"打开后直接保存"与源文件不一致。
+
         self.raw_floats = b""
         self.dirty_floats = set()
-        #: 描述表里的 flag (= major | 等级<<4) 与后续字段; 由 MrlFile._parse 填
+
         self.flag = 0
-        #: 材质动画块: w12 = 块大小, w14 = 块偏移 (0 = 没有动画)
+
         self.anim_size = 0
         self.anim_off = 0
 
@@ -258,13 +154,7 @@ class Material(object):
         return "material %d  hash=0x%08X  unlit=%s  shadow=%.2f" % (
             self.index, self.param_hash, "ON" if self.unlit else "off", self.shadow)
 
-
 class MrlFile(object):
-    """解析 / 修改 / 原样回写 .mrl.
-
-    修改采用**原地打补丁**方式: 保存时从原始字节出发, 只覆盖被改动的字段,
-    因此"打开后直接保存"与源文件**逐字节相同**, 不会破坏未知数据。
-    """
 
     def __init__(self, path=None, data=None):
         if data is None:
@@ -272,13 +162,12 @@ class MrlFile(object):
                 data = fh.read()
         self.raw = bytearray(data)
         self.path = path
-        #: {材质下标: (槽号, 贴图哈希)} —— 贴图绑定改动（save 时写回）
+
         self.texbind_edits = {}
-        #: 参数块二进制被改过的材质下标（patch_bytes 时整块写回）
+
         self.binary_dirty = set()
         self._parse()
 
-    # ---------------- 解析 ----------------
     def _u32(self, o):
         return struct.unpack_from("<I", self.raw, o)[0]
 
@@ -323,20 +212,10 @@ class MrlFile(object):
                         for k in range(nf)]
             self.materials.append(m)
 
-    # ---------------- 回写 ----------------
-    # ---------------- 贴图绑定 (v1.7.0 新增) ----------------
-    #
-    # 实测 (620 防具, 3 材质 / 2 贴图):
-    #   材质0 +0x7C=1 +0xA0=0x171DD572
-    #   材质1 +0x7C=2 +0xA0=0x8E54A573
-    #   材质2 +0x7C=1 +0xA0=0x171DD572
-    # ⇒ 贴图区里的 path 只是标签（hash 恒为 0x241F5DEB、a/b 恒为 0），
-    #   引擎按参数块的「槽号 + 贴图哈希」绑定。改路径字符串不会改变游戏里用的贴图。
     TEX_SLOT_OFF = 0x7C
     TEX_HASH_OFF = 0xA0
 
     def set_texture_name(self, index, name):
-        """改贴图条目的路径（会标记 dirty，保存时写入）。"""
         if not (0 <= index < len(self.textures)):
             raise ValueError("贴图下标越界")
         t = self.textures[index]
@@ -345,7 +224,6 @@ class MrlFile(object):
         return t["name"]
 
     def material_tex_slot(self, index):
-        """材质用的贴图槽（1 基；0 = 无）。"""
         b = self.materials[index].binary
         return b[self.TEX_SLOT_OFF] if len(b) > self.TEX_SLOT_OFF else 0
 
@@ -356,13 +234,6 @@ class MrlFile(object):
         return struct.unpack_from("<I", b, self.TEX_HASH_OFF)[0]
 
     def set_material_tex_slot(self, index, slot):
-        """把材质 index 的贴图引用改成第 slot 个贴图条目（1 基，0 = 不引用）。
-
-        2026-11-14 更正：只改参数块 +0x7C 的槽号。**不动 +0xA0** ——
-        +0xA0 不是"贴图哈希"，而是透明着色器函数字（FTransparency /
-        FTransparencyAlpha，全库 226 个 800B 材质只有这两个值），
-        以前从别的材质"借哈希"会顺带改掉透明函数，是误伤。
-        """
         slot = int(slot)
         if not (0 <= slot <= 64):
             raise ValueError("槽号应在 0~64（1 起，0 = 不引用贴图）")
@@ -379,7 +250,6 @@ class MrlFile(object):
         return slot
 
     def used_tex_slots(self):
-        """当前文件里材质用到的贴图槽号 → [(材质下标, 贴图哈希)]。"""
         out = {}
         for m in self.materials:
             if len(m.binary) <= self.TEX_SLOT_OFF:
@@ -392,13 +262,7 @@ class MrlFile(object):
             out.setdefault(slot, []).append((m.index, h))
         return out
 
-    # ---------------- 贴图表增删 (v1.10.2, 2026-11-14) ----------------
     def add_texture_entry(self, path, index=None):
-        """在贴图表里插入一条贴图（默认追加到末尾），返回新下标。
-
-        贴图表紧跟在文件头后、描述表之前：插一条 76B 后，描述表整体后移 76B，
-        所有材质的「参数块偏移 / 动画偏移」（绝对偏移）一起 +76。
-        """
         path = (path or "").strip()
         if not path:
             raise ValueError("贴图路径不能为空")
@@ -424,7 +288,7 @@ class MrlFile(object):
                 v = struct.unpack_from("<I", d, b + fld)[0]
                 if v >= ins:
                     struct.pack_into("<I", d, b + fld, v + TEX_SZ)
-        # 插在中间时，原来指向后面条目的材质槽号要 +1（槽号 1 基）
+
         if idx < n:
             for i in range(self.mat_count):
                 b = desc_off + i * DESC_SZ
@@ -439,10 +303,6 @@ class MrlFile(object):
         return idx
 
     def delete_texture_entry(self, index):
-        """删掉贴图表里的第 index 条（0 基），返回剩余贴图数。
-
-        引用了这一条的材质槽号改成 0（不引用），指向后面条目的槽号 -1。
-        """
         if not (0 <= index < self.tex_count):
             raise ValueError("贴图下标越界")
         start = self.tex_off + TEX_SZ * index
@@ -471,36 +331,14 @@ class MrlFile(object):
         self._parse()
         return self.tex_count
 
-    # ---------------- 材质效果复制 (v1.10.1 / fmt3) ----------------
-    #
-    # 2026-11-14 起「效果」= 材质**看得见的表现**（颜色/透明/发光/UV/混合方式）+ 动画：
-    #   * 115 个 float 参数（fDiffuseColor / fTransparency / ...）
-    #   * 描述表 extra[0] 混合状态（BSSolid / BSBlendAlpha / BSAddAlpha）
-    #     extra[2] 光栅状态（RSMesh / RSMeshBias12）、extra[4] 特性位
-    #   * 0x154 参数块里的着色器函数字：+0x58 FBump / +0x64 FAlbedoMap(±ColorOnly) /
-    #     +0xA0 FTransparency / FTransparencyAlpha ...
-    #   * 动画块（整段）
-    #
-    # **不复制**（这些是部件自身的结构状态，不是"效果"，照抄会引入别人的问题）：
-    #   * +0x7C 贴图槽号（1 基，指向 .mrl 贴图表）
-    #   * +0x100 材质类型 id（与 +0xF4 配对）
-    #   * +0x10C IAFilter（顶点输入装配，跟网格格式绑定）
-    #   * desc extra[1] 深度状态（DSZTest / DSZTestWrite）
-    #   * desc extra[3] IA 蒙皮字（IASkinTB2wt 变体）
-    #
-    # 依据（2026-11-14，weapon/w01/131.arc）：只复制 float 时目标材质仍是不透明
-    # （BSSolid + FTransparency），透明呼吸动画只能看到"变黑"；把 extra[0]/extra[2]/
-    # extra[4] + +0x64/+0xA0 一起复制后，目标材质与原材质一样透明呼吸（实机 D 包）。
-    # 5.5.1 的黑屏是整块照抄时连贴图槽/材质 id 一起抄导致的，这里一并排除。
     EFFECT_FMT = 3
     EFFECT_FIELDS = ("floats", "size", "extras", "binary", "anim")
-    #: 复制效果时保留目标自己的参数块字节：(偏移, 长度)
+
     EFFECT_KEEP_RANGES = ((0x7C, 1), (0x100, 4), (0x10C, 4))
-    #: 复制效果时保留目标自己的 desc extra 下标（1=深度状态、3=IA 蒙皮字）
+
     EFFECT_KEEP_EXTRAS = (1, 3)
 
     def material_effect(self, index):
-        """取材质 index 的“效果”（参数 + 渲染状态 + 动画，可 JSON 化）。"""
         if not (0 <= index < len(self.materials)):
             raise ValueError("材质下标越界")
         m = self.materials[index]
@@ -515,13 +353,6 @@ class MrlFile(object):
         )
 
     def apply_material_effect(self, index, effect):
-        """把 material_effect() 的效果套到材质 index（贴图引用保留目标自己的）。
-
-        fmt3：写 float、extra[0/2/4]、0x154 参数块（跳过 +0x7C/+0x100/+0x10C）、动画块；
-        extra[1]（深度状态）和 extra[3]（IA 蒙皮字）保留目标自己的。
-        旧预设（fmt<=2，只有 floats+size）仍然可用，只写 float。
-        目标参数块大小必须与源一致（同 shader 家族/等级）。
-        """
         if not (0 <= index < len(self.materials)):
             raise ValueError("材质下标越界")
         m = self.materials[index]
@@ -564,7 +395,6 @@ class MrlFile(object):
         return n
 
     def apply_material_states(self, index, extras=None, words=None):
-        """只改渲染状态：extras = {下标: 值}（0..4），words = {参数块偏移: 值}。"""
         if not (0 <= index < len(self.materials)):
             raise ValueError("材质下标越界")
         m = self.materials[index]
@@ -583,31 +413,29 @@ class MrlFile(object):
         return m
 
     def patch_bytes(self):
-        """返回打补丁后的完整字节 (未改动的部分原封不动)."""
         out = bytearray(self.raw)
         for m in self.materials:
-            # 描述表
+
             struct.pack_into("<I", out, m.desc_off + 0x00, m.name_hash & 0xFFFFFFFF)
             struct.pack_into("<I", out, m.desc_off + 0x04, m.param_hash & 0xFFFFFFFF)
             for k in range(5):
                 struct.pack_into("<I", out, m.desc_off + 0x0C + k * 4,
                                  m.extra_hashes[k] & 0xFFFFFFFF)
-            # 贴图引用：只写 +0x7C 槽号(1 基)；+0xA0 是透明函数字，不动
+
             if m.index in self.texbind_edits:
                 _slot = self.texbind_edits[m.index][0]
                 if 0x7C < len(out) - m.data_off:
                     out[m.data_off + 0x7C] = _slot & 0xFF
-            # float 参数区: 只写真正被改过的下标, 其余保留原始字节
-            # (参数区含 NaN, 重新 pack nan 会改变位模式)
+
             base = m.data_off + BIN_SZ
             for k in sorted(m.dirty_floats):
                 if 0 <= k < len(m.floats):
                     struct.pack_into("<f", out, base + k * 4, float(m.floats[k]))
-            # 参数块二进制：只有 set_material_states()/apply_material_effect() 改过的才写
+
             if m.index in self.binary_dirty:
                 nb = bytes(m.binary)
                 out[m.data_off:m.data_off + len(nb)] = nb
-        # 贴图名字 (只有被编辑过的才写)
+
         for t in self.textures:
             if not t.get("dirty"):
                 continue
@@ -628,16 +456,13 @@ class MrlFile(object):
     def unchanged_bytes(self):
         return bytes(self.raw)
 
-    # ---------------- 材质动画块 (v1.8.0 新增) ----------------
     def animations(self, index):
-        """某个材质的动画段列表（没有动画就是空表）。"""
         m = self.materials[index]
         if not m.anim_size:
             return []
         return parse_anim_block(bytes(self.raw[m.anim_off:m.anim_off + m.anim_size]))
 
     def validate(self):
-        """检查明显坏掉的地方（目前只查动画块偏移）。返回问题列表。"""
         probs = []
         n = len(self.raw)
         for m in self.materials:
@@ -651,7 +476,6 @@ class MrlFile(object):
         return probs
 
     def repair_anim(self):
-        """把越界的动画块直接清掉（size/off 置 0），返回修了几个。"""
         n = len(self.raw)
         fixed = 0
         for m in self.materials:
@@ -664,12 +488,6 @@ class MrlFile(object):
         return fixed
 
     def add_material_copy(self, src_index, name, copy_anim=True):
-        """复制一个材质（参数块 + 可选动画），换新名字哈希，返回新材质下标。
-
-        做法：在**描述表末尾原位插入** 60 字节（表后面的所有参数/动画块整体后移 60），
-        并把它们的绝对偏移一起 +60 —— 这样文件布局仍然是"表在前、数据在后"的标准形态，
-        MrlFamily.convert_family 之类的老代码不会错位。
-        """
         if not (0 <= src_index < len(self.materials)):
             raise ValueError("源材质下标越界")
         if not name:
@@ -678,27 +496,25 @@ class MrlFile(object):
         d = self.raw
         ins = self.desc_off + DESC_SZ * len(self.materials)
 
-        # 1) 新参数块（先追加到文件尾）
         param_len = src.size
         param = bytes(d[src.data_off:src.data_off + param_len])
         p_off = len(d)
         d += param
-        # 2) 动画块（可选）
+
         a_off, a_size = 0, 0
         if copy_anim and src.anim_size:
             blk = bytes(d[src.anim_off:src.anim_off + src.anim_size])
             a_off, a_size = len(d), len(blk)
             d += blk
-        # 追加的块会被"插入 60 字节"整体后移
+
         p_off += DESC_SZ
         if a_off:
             a_off += DESC_SZ
 
-        # 3) 新描述（复制源描述，改名字哈希 / 参数偏移 / 动画偏移）
         desc = bytearray(d[src.desc_off:src.desc_off + DESC_SZ])
         struct.pack_into("<I", desc, 0x04, name_hash(name))
         try:
-            register_name(name)          # 让列表/详情能显示名字
+            register_name(name)
         except Exception:
             pass
         struct.pack_into("<I", desc, 0x08, param_len)
@@ -706,10 +522,8 @@ class MrlFile(object):
         struct.pack_into("<I", desc, 0x30, a_size)
         struct.pack_into("<I", desc, 0x38, a_off)
 
-        # 4) 原位插入
         d[ins:ins] = desc
 
-        # 5) 修正"位于插入点之后"的所有绝对偏移：每个材质的 参数偏移/动画偏移
         for m in self.materials:
             for field in (0x34, 0x38):
                 o = m.desc_off + field
@@ -717,10 +531,9 @@ class MrlFile(object):
                     v = struct.unpack_from("<I", d, o)[0]
                     if v >= ins:
                         struct.pack_into("<I", d, o, v + DESC_SZ)
-        # 表本身也在插入点之后的部分（新描述里的偏移已经算好了）
 
         struct.pack_into("<I", d, 0x08, len(self.materials) + 1)
-        # 贴图表若在插入点之后，也要挪
+
         tex_off = struct.unpack_from("<I", d, 0x14)[0]
         if tex_off >= ins:
             struct.pack_into("<I", d, 0x14, tex_off + DESC_SZ)
@@ -730,10 +543,6 @@ class MrlFile(object):
         return len(self.materials) - 1
 
     def copy_animation(self, src_index, dst_index):
-        """把源材质的动画块整块复制给目标材质（追加到文件尾并改 w12/w14）。
-
-        目标材质原来的动画块不会被删（变成孤儿数据），文件会变大 —— 无害，但要知道。
-        """
         s = self.materials[src_index]
         d = self.materials[dst_index]
         if src_index == dst_index:
@@ -748,9 +557,7 @@ class MrlFile(object):
         d.anim_size, d.anim_off = len(blk), new_off
         return len(self.raw)
 
-    # ---------------- 法线贴图 (v1.6.0 新增) ----------------
     def copy_animation_from(self, other, src_index, dst_indexes):
-        """从另一个 mrl 的某个材质，把动画块复制给本文件的若干材质。"""
         s = other.materials[src_index]
         if not s.anim_size:
             raise ValueError("源材质 %d 没有动画块" % src_index)
@@ -769,7 +576,6 @@ class MrlFile(object):
         return n
 
     def delete_material(self, index):
-        """删除一条材质：整份 mrl 重建（描述表、参数块、动画块全部重排）。"""
         if not (0 <= index < len(self.materials)):
             raise ValueError("材质下标越界")
         keep = [m for m in self.materials if m.index != index]
@@ -803,7 +609,6 @@ class MrlFile(object):
         return len(keep)
 
     def set_uv_keys(self, index, keys):
-        """用给定的 [(帧, u, v), ...] 生成一段 UV 流动动画（替换原有动画）。"""
         if not (0 <= index < len(self.materials)):
             raise ValueError("材质下标越界")
         if len(keys) < 2:
@@ -836,10 +641,9 @@ class MrlFile(object):
         return len(blk)
 
     def set_uv_flow(self, index, du=0.0, dv=-1.0, frames=200):
-        """给材质加一段 UV 流动（2 个关键帧）。du/dv = 一整个循环的 UV 位移。"""
         if not (0 <= index < len(self.materials)):
             raise ValueError("材质下标越界")
-        # 用内置「流水」预设当模板，保证 cb/var/kind/flags 都是游戏认可的值
+
         tpl = None
         for p in ANIM_PRESETS:
             if "流水" in p["name"]:
@@ -869,7 +673,6 @@ class MrlFile(object):
         return len(blk)
 
     def add_animation_block(self, blk, idxs):
-        """把一段动画块挂到若干材质上（追加到文件尾，改 w12/w14）。"""
         n = 0
         for di in idxs:
             if not (0 <= di < len(self.materials)):
@@ -884,7 +687,6 @@ class MrlFile(object):
         return n
 
     def set_animation(self, index, blk):
-        """把某个材质的动画块换成 blk（None = 删掉动画）。"""
         if not (0 <= index < len(self.materials)):
             raise ValueError("材质下标越界")
         d = self.materials[index]
@@ -901,12 +703,6 @@ class MrlFile(object):
         return len(blk)
 
     def apply_material_template(self, index, blob, keep_tex_slot=True):
-        """把模板材质（desc 60B + 参数块）套到指定材质，**保留名字哈希**。
-
-        keep_tex_slot=True 时还会保留原材质的"贴图序号"（参数块 +0x7C）——
-        模板里的这个字节是捐献者的贴图序号，直接照抄会导致用错贴图
-        （比如身体用成 skin 贴图）。
-        """
         if not (0 <= index < len(self.materials)):
             raise ValueError("材质下标越界")
         desc = bytes(blob[:DESC_SZ])
@@ -915,11 +711,11 @@ class MrlFile(object):
             raise ValueError("模板数据不对")
         m0 = self.materials[index]
         if keep_tex_slot and len(m0.binary) > 0xA4 and len(param) > 0xA4:
-            slot = m0.binary[self.TEX_SLOT_OFF]              # 槽号(1 基)
+            slot = m0.binary[self.TEX_SLOT_OFF]
             tex_hash = struct.unpack_from("<I", m0.binary, 0xA0)[0]
             param[self.TEX_SLOT_OFF] = slot
-            struct.pack_into("<I", param, 0xA0, tex_hash)     # 贴图哈希
-            # 模板自己的索引字段（0x58）也写成同一个槽号
+            struct.pack_into("<I", param, 0xA0, tex_hash)
+
             if len(param) > 0x5C:
                 struct.pack_into("<I", param, 0x58, slot)
         param = bytes(param)
@@ -937,22 +733,6 @@ class MrlFile(object):
         return len(param)
 
     def enable_normal_map(self, index, nm_path, level=4, nm_slot=0):
-        """给一个材质**开启法线贴图**, 返回新的完整字节.
-
-        实测依据 (6564 个游戏原版 .mrl / 17093 个着色器条目):
-          * L4 (flag=0x340) 的材质 **100%** 带 _NM 贴图 (157/157); L1 是 0% (0/3609)
-          * L4 里最常见的槽位模式是 ``NM BM +A`` (91 例), _NM 有 74% 落在槽位 0
-          * 顶点格式**不需要切线属性** —— 77 个 FVF 的能力标记里只有 U/N/S, 没有 T
-            (切线基由着色器自己算), 所以模型导出格式不用改
-
-        做法:
-          1. 把 _NM 贴图条目写到槽位 nm_slot (默认 0)
-          2. 若贴图数不变, 就地替换; 若需要新增, 描述表与参数块整体后移并逐个修正偏移
-          3. 把该材质升到 L4 (flag 与参数块布局一起换)
-
-        nm_path 用 .mrl 里的写法, 例如 ``player\\mod\\f\\pl001\\f_body001_NM``
-        (不含扩展名, 对应 .tex 的实际文件名)。
-        """
         import MrlFamily as _MF
         raw = bytes(self.raw)
         if len(raw) < 0x1C or raw[:4] != MAGIC:
@@ -964,7 +744,6 @@ class MrlFile(object):
         if sh_off_old != hdr_end + tex_count * TEX_SZ:
             raise ValueError("贴图区与描述表不对齐, 拒绝修改")
 
-        # ---- 新 _NM 条目: hash 恒为 TEX_HASH, a/b 恒为 0 (53092 个条目已验证) ----
         ent = bytearray(TEX_SZ)
         struct.pack_into("<I", ent, 0, TEX_HASH)
         p = nm_path.encode("ascii", "replace")[:63]
@@ -976,7 +755,7 @@ class MrlFile(object):
                    for i in range(tex_count)]
             cur_names = [bytes(t[12:76]).split(b"\x00")[0].decode("ascii", "replace")
                          for t in cur]
-            # 已经有同名的 _NM -> 就地替换; 否则**插入**, 保住原有贴图不丢
+
             if nm_path in cur_names:
                 cur[cur_names.index(nm_path)] = new_entry
                 new_texs = cur
@@ -989,10 +768,9 @@ class MrlFile(object):
             nm_slot = len(new_texs) - 1
             grew = True
         new_tex_count = len(new_texs)
-        sh_off_new = hdr_end + new_tex_count * TEX_SZ          # 描述表新位置
+        sh_off_new = hdr_end + new_tex_count * TEX_SZ
         desc_delta = sh_off_new - sh_off_old
 
-        # ---- 拆出现有块 ----
         blocks = []
         for i in range(shader_count):
             b = sh_off_old + i * DESC_SZ
@@ -1005,7 +783,6 @@ class MrlFile(object):
         if not (0 <= pad <= 64):
             raise ValueError("着色器表与参数块的填充异常 (%d), 拒绝修改" % pad)
 
-        # ---- 先把目标材质升到 L4, 复用已验证的 convert_level ----
         converted = _MF.convert_level(raw, index, level, verbose=False)
         csum = _MF.parse_summary(converted)
         cm = csum["materials"][index]
@@ -1014,7 +791,6 @@ class MrlFile(object):
         blocks[index]["data"] = bytes(
             converted[cm["paramOff"]:cm["paramOff"] + new_len])
 
-        # ---- 拼装 ----
         out = bytearray(raw[:hdr_end])
         struct.pack_into("<I", out, 0x0C, new_tex_count)
         struct.pack_into("<I", out, 0x14, hdr_end)
@@ -1030,7 +806,7 @@ class MrlFile(object):
                 struct.pack_into("<I", d, 0x08, cm["flag"] & 0xFFFFFFFF)
                 for k in range(5):
                     struct.pack_into("<I", d, 0x0C + 4 * k, cm["extra"][k] & 0xFFFFFFFF)
-                # 参数块长度若变了, 只影响**后续**块
+
             out += d
             if i == index:
                 run += new_len - old_len
@@ -1039,12 +815,10 @@ class MrlFile(object):
             out += blk["data"]
         return bytes(out)
 
-    # ---------------- 完整家族转换 (v1.3.0 新增) ----------------
     def name_hash_of(self, index):
         return self.materials[index].param_hash
 
     def set_material_name(self, index, name):
-        """把材质 index 的名字哈希改成 crc32(名字)^~0（和 .mod 里的名字对上）。"""
         h = name_hash(name)
         try:
             register_name(name)
@@ -1055,22 +829,12 @@ class MrlFile(object):
         return h
 
     def set_family_hash(self, index, family_hash):
-        """只换家族哈希（旧版 MrlEditor 的做法，参数块原样不动）。"""
         m = self.materials[index]
         struct.pack_into("<I", self.raw, m.desc_off + 0x00, family_hash & 0xFFFFFFFF)
         m.name_hash = family_hash & 0xFFFFFFFF
         return m.name_hash
 
     def convert_family_full(self, index, target_hash, keep_values=True):
-        """把一个材质**完整**转换成目标 shader 家族, 并重建 self.
-
-        `apply_shader_family` 只改 nameHash —— 实测那是不够的:
-        参数块布局随家族而变 (标准 800B/115 float, 卡通 608B/67 float),
-        只改 nameHash 会让引擎按错的偏移读参数。
-
-        这里按 MrlFamily 的家族档案一并换掉 flag / extra / 参数块,
-        未转换的材质保持原字节, 后续块的偏移自动修正。
-        """
         import MrlFamily as _MF
         new_bytes = _MF.convert_family(bytes(self.raw), index, target_hash,
                                        full=True, keep_values=keep_values,
@@ -1080,11 +844,6 @@ class MrlFile(object):
         return len(new_bytes)
 
     def family_info(self):
-        """列出本文件每个材质的家族与**精确布局**档案比对结果.
-
-        注意: 同一 nameHash 可能有多种布局 (标准家族就有 218 种 (大小,flag) 组合),
-        所以必须按实际块大小去查, 不能只按 nameHash。
-        """
         import MrlFamily as _MF
         out = []
         for m in self.materials:
@@ -1104,17 +863,7 @@ class MrlFile(object):
             })
         return out
 
-
-    # ---------------- 参数读写 (v1.4.0: 带名字的槽位) ----------------
     def list_params(self, index, only_variable=True):
-        """列出某个材质可编辑的参数槽位.
-
-        only_variable=True 时只列"游戏里真的会变"的槽位 (见 PARAM_SLOTS)。
-
-        ⚠ 名字只在等级 2 (flag=0x320) 上验证过 —— 等级本身就是"着色器排列",
-        不同排列的常量缓冲布局不同。非等级 2 时仍会列出槽位, 但把名字标成
-        "(位置未验证)", 避免用错名字去改参数。
-        """
         m = self.materials[index]
         flag = struct.unpack_from("<I", self.raw, m.desc_off + 8)[0]
         reliable = slot_names_reliable(flag)
@@ -1138,10 +887,6 @@ class MrlFile(object):
         return out
 
     def set_param(self, index, slot, values):
-        """按槽位名或下标写参数。values 可以是数 (标量) 或序列 (颜色).
-
-        slot 可以带 "(位置未验证...)" 后缀, 会先剥掉再匹配。
-        """
         m = self.materials[index]
         raw_slot = str(slot)
         base_slot = raw_slot.split(" (位置未验证")[0]
@@ -1168,14 +913,6 @@ class MrlFile(object):
                 m.set(start + k, v)
         return clamped
 
-
-
-#: MHGU 全部 shader 家族 (nameHash), 只改家族不动额外哈希
-#: MHGU 全部 shader 家族 (nameHash), 只改家族不动额外哈希
-#: MHGU 全部 shader 家族 (nameHash)。实测 (2026-11 进游戏验证):
-#:   0x3C8994E1 / 0x23823D1B / 0x11B2E584 = 卡通: 基础色贴图, 无阴影无高光
-#:   0x5FB0EBE4 / 0x29149B32            = 标准光照
-#:   0x0854D484                          = 不可见 (Null/Dummy)
 FAMILY_PRESETS = [
     ("卡通·无阴影无高光", 0x3C8994E1),
     ("卡通·同1", 0x23823D1B),
@@ -1185,45 +922,8 @@ FAMILY_PRESETS = [
     ("不可见", 0x0854D484),
 ]
 
-
-
-
-
-
-# ============================================================
-# 预设
-# ============================================================
-#
-# ⚠ 实测反馈 (2026-10, 用户进游戏验证):
-#   * [7][8][9] = 1  ->  **过曝泛白发光, 而且仍有自阴影**。
-#                        所以这组是"自发光/泛光"开关, **不是** unlit。
-#   * [79][80][81] = 0 -> **仍然有自阴影**。
-#                        所以这组**不是**自阴影开关 (可能只是阴影强度/环境色)。
-#
-# 结论: 想要"只显示基础色贴图、无阴影无光照的卡通感", **不能靠这 6 个 float**。
-# 真正的 unlit / 无阴影 极可能由 **描述表里的哈希 (参数集 / shader 选择)** 决定,
-# 而那 12 个哈希各自对应什么外观目前未知 —— 需要对一份"已知是平面无阴影"的
-# .mrl 做对比才能定位。见 README「已知限制」。
-
-
-
-
-
-# ============================================================
-# 材质动画块（描述表 w12 = 大小 / w14 = 偏移）—— v1.8.0
-# ============================================================
-# 块布局（MH4U v0x20 / MHGU v0x22 相同，2026-10-29 在 180 天彗大剑 mrl 上验证）:
-#   block   u32 count, u32 entry 偏移[count]                （偏移从块起点算）
-#   entry   u32 frames, u32 flags, u32 cb表偏移, u32 动画名哈希
-#           u32 track偏移[ntracks]   ntracks = (cb表偏移 - entry偏移 - 16) / 4
-#           flags 低16 = (ntracks<<2) | 循环位; 高16 = cb 表字节数
-#   cb表    u32 常量缓冲状态字（数量 = 高16 / 4）
-#   track   u32 cb状态字, u8 kind, u8 关键帧数, u16 0, u32 变量字
-#           关键帧: {u32 frame, f32 v[n]},  n = {0:1, 1:4, 3:1, 6:5}[kind & 0xF]
-#   变量字 = (cb记录 << 22) | (float 偏移 << 12) | (列-1)<<10 | (行-1)<<8 | 1
 ANIM_KIND_FLOATS = {0: 1, 1: 4, 3: 1, 6: 5}
 
-#: 动画名（crc32^~0）→ 可读名；来自 4U/GU 的技巧动作表，覆盖不了的显示成哈希
 ANIM_NAMES = ['Solid', 'Liquid', 'Gas', 'Sol_to_Liq', 'Liq_to_Sol', 'Liq_to_Gas',
               'Gas_to_Liq', 'Sol_to_Gas', 'Gas_to_Sol', 'Small', 'SmalltoLarge',
               'LargetoSmall', 'Large',
@@ -1231,9 +931,7 @@ ANIM_NAMES = ['Solid', 'Liquid', 'Gas', 'Sol_to_Liq', 'Liq_to_Sol', 'Liq_to_Gas'
               'Light_Loop', 'Light_Start', 'Light_End']
 ANIM_NAME_HASH = {}
 
-
 def _fmt_float(v, nd=4):
-    """参数显示：接近 0 的浮点噪声显示 0，其余去掉多余的 0。"""
     try:
         v = float(v)
     except Exception:
@@ -1245,9 +943,7 @@ def _fmt_float(v, nd=4):
         s = s.rstrip("0").rstrip(".")
     return s or "0"
 
-
 NAME_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "name_cache.json")
-
 
 def _load_cache():
     try:
@@ -1255,7 +951,6 @@ def _load_cache():
             return {int(k, 16): v for k, v in (json.load(fh) or {}).items()}
     except Exception:
         return {}
-
 
 def _save_cache(d):
     try:
@@ -1265,9 +960,7 @@ def _save_cache(d):
     except Exception:
         pass
 
-
 def register_names_from_mod_bytes(mod_bytes):
-    """从 .mod 字节里读材质名并登记。"""
     try:
         names = mod_material_names(mod_bytes)
     except Exception:
@@ -1279,9 +972,7 @@ def register_names_from_mod_bytes(mod_bytes):
             pass
     return names
 
-
 def register_names_from_mod(mod_path):
-    """读 .mod 的材质名表并登记到名字缓存，返回名字列表。"""
     try:
         data = open(mod_path, "rb").read()
         names = mod_material_names(data)
@@ -1294,14 +985,10 @@ def register_names_from_mod(mod_path):
             pass
     return names
 
-
 def name_of_hash(h):
-    """查缓存：哈希 -> 材质名（没见过就返回空串）。"""
     return _load_cache().get(int(h) & 0xFFFFFFFF, "")
 
-
 def register_name(name):
-    """记住「名字 -> 哈希」，返回哈希。"""
     h = name_hash(name)
     d = _load_cache()
     if d.get(h) != name:
@@ -1309,22 +996,16 @@ def register_name(name):
         _save_cache(d)
     return h
 
-
 def name_hash(name):
-    """MRL 用的名字哈希：反射 CRC32、初值 0xFFFFFFFF、无终值异或。"""
     return (zlib.crc32(name.encode('ascii', 'replace')) ^ 0xFFFFFFFF) & 0xFFFFFFFF
-
 
 for _n in ANIM_NAMES:
     ANIM_NAME_HASH[name_hash(_n)] = _n
 
-
 def anim_name_of(h):
     return ANIM_NAME_HASH.get(h, '0x%08X' % h)
 
-
 def parse_anim_block(blk):
-    """解析一个材质动画块，返回 [entry, ...]。"""
     if len(blk) < 4:
         return []
     n = struct.unpack_from('<I', blk, 0)[0]
@@ -1362,20 +1043,16 @@ def parse_anim_block(blk):
                         cbs=cbs, tracks=tracks))
     return out
 
-
-# ---------------------------------------------------------------- 着色器包（可选）
 _MFX_CACHE = {}
 
-
 def _mfx_read(path):
-    """读 shader 包，返回 (数据, 名字表偏移, 条目偏移表位置, 条目数)；GU 与 4U 的布局不同。"""
     if path in _MFX_CACHE:
         return _MFX_CACHE[path]
     d = open(path, 'rb').read()
     magic = d[:4]
-    if magic == b'MFX\x00':                      # GU
+    if magic == b'MFX\x00':
         stroff_at, offs_at = 0x10, 0x18
-    elif magic == b'LFX\x00':                    # 4U
+    elif magic == b'LFX\x00':
         stroff_at, offs_at = 0x20, 0x2C
     else:
         raise ValueError('不是 shader 包: %r' % magic)
@@ -1384,14 +1061,11 @@ def _mfx_read(path):
     _MFX_CACHE[path] = (d, stroff, offs_at, n)
     return _MFX_CACHE[path]
 
-
 def _mfx_cstr(d, o):
     e = d.find(b'\0', o)
     return d[o:e if e >= 0 else len(d)].decode('latin1')
 
-
 def mfx_rec_name(path, word):
-    """状态字 → 记录名（BS*/DS*/RS*），没有 shader 包时返回 None。"""
     try:
         d, stroff, offs_at, n = _mfx_read(path)
         key = ('rec', word & 0xFFF)
@@ -1410,9 +1084,7 @@ def mfx_rec_name(path, word):
     except Exception:
         return None
 
-
 def mfx_cb_layout(path, cbname):
-    """常量缓冲 → {变量名: (float 偏移, 行, 列)}，没有 shader 包时返回 {}。"""
     try:
         d, stroff, offs_at, n = _mfx_read(path)
         cache = _mfx_read.__dict__.setdefault('cb', {})
@@ -1434,9 +1106,7 @@ def mfx_cb_layout(path, cbname):
     except Exception:
         return {}
 
-
 def anim_track_label(mfx, cbword, varword):
-    """(cb 名, 变量名)。没有 shader 包时退化成数字。"""
     fo = (varword >> 12) & 0xFF
     if not mfx or not os.path.exists(mfx):
         return ('cb:%08X' % cbword, 'f%d' % fo)
@@ -1447,9 +1117,7 @@ def anim_track_label(mfx, cbword, varword):
             return (cb, k)
     return (cb, 'f%d' % fo)
 
-
 def find_mfx(mrl_path):
-    """在 mrl 附近找 shader 包（可选，只是为了把哈希翻译成名字）。"""
     here = os.path.dirname(os.path.abspath(mrl_path))
     cands = [os.path.join(here, 'AppShaderPackage.mfx'),
              os.path.join(here, '..', 'dump', 'gu', 'AppShaderPackage.mfx'),
@@ -1465,10 +1133,7 @@ def find_mfx(mrl_path):
             return os.path.abspath(c)
     return None
 
-
-# ---------------------------------------------------------------- .mod 材质名
 def read_mod_materials(mod_bytes):
-    """MHGU(v0xD4) .mod → dict(names, mesh_mats)；不支持的版本返回 None。"""
     if len(mod_bytes) < 0x40 or mod_bytes[:4] != b'MOD\0':
         return None
     ver = struct.unpack_from('<h', mod_bytes, 4)[0] & 0xFFFF
@@ -1495,9 +1160,7 @@ def read_mod_materials(mod_bytes):
     return dict(version=ver, names=names, mesh_mats=mesh_mats, meshes=meshes,
                 mesh_off=mesh_off, mat_off=mats_off)
 
-
 def mod_set_mesh_material(mod_bytes, mesh_index, mat_index):
-    """改 .mod 里某个网格用的材质下标（mesh 头 data0 的 bits 12-23）。"""
     info = read_mod_materials(mod_bytes)
     if info is None:
         raise ValueError("不是 MHGU(v0xD4) 的 .mod")
@@ -1512,15 +1175,7 @@ def mod_set_mesh_material(mod_bytes, mesh_index, mat_index):
     struct.pack_into("<I", d, o + 4, d0)
     return bytes(d)
 
-
 def arc_replace_body(arc_bytes, new_body, magic=b"MRL\x00", base=None):
-    """把 arc 里第一条 magic 匹配的条目换成 new_body，重打包并返回新字节。
-
-    规则（照官方 arc）：
-      * 条目表每条 80B：name[64] + hash + csz + flag + offset
-      * flag = 0x40000000 | 解压后大小   ← 关键：压缩位必须写
-      * 数据区从 0x8000 开始（官方如此），每条 8 字节对齐
-    """
     d = bytes(arc_bytes)
     if d[:4] != b"ARC\x00":
         raise ValueError("不是 .arc 文件")
@@ -1548,7 +1203,7 @@ def arc_replace_body(arc_bytes, new_body, magic=b"MRL\x00", base=None):
     if not hit:
         raise ValueError("arc 里没有找到 %r 条目" % magic)
     if base is None:
-        # 保持原来的数据起点（官方是 0x8000）
+
         base = 0x8000
         for i in range(cnt):
             o = 0x0C + 80 * i
@@ -1573,9 +1228,7 @@ def arc_replace_body(arc_bytes, new_body, magic=b"MRL\x00", base=None):
                          % (base, 0x0C + 80 * len(entries)))
     return head + bytes(table) + b"\0" * gap + bytes(body_bytes)
 
-
 def arc_check_flags(arc_bytes):
-    """返回 flag 和实际压缩状态不一致的条目列表 [(name, flag, 实际压缩)]。"""
     d = bytes(arc_bytes)
     ver, cnt = struct.unpack_from("<HH", d, 4)
     bad = []
@@ -1593,9 +1246,7 @@ def arc_check_flags(arc_bytes):
             bad.append((name, flag, comp))
     return bad
 
-
 def mod_material_names(mod_bytes):
-    """读出 .mod 里的材质名列表。"""
     if mod_bytes[:4] != b"MOD\x00":
         raise ValueError("不是 .mod 文件")
     n = struct.unpack_from("<H", mod_bytes, 0x0A)[0]
@@ -1612,12 +1263,7 @@ def mod_material_names(mod_bytes):
             pass
     return out
 
-
 def mod_add_material_name(mod_bytes, name):
-    """给 .mod 追加一个材质名（网格 MatId 可以用它了），返回新字节。
-
-    材质名数组每条 128 字节，插在数组末尾；数组之后的**所有指针** +128。
-    """
     name = (name or "").strip()
     if not name:
         raise ValueError("名字不能为空")
@@ -1639,9 +1285,7 @@ def mod_add_material_name(mod_bytes, name):
     struct.pack_into("<H", d, 0x0A, n + 1)
     return bytes(d)
 
-
 def mod_remove_material_name(mod_bytes, index):
-    """删掉 .mod 的第 index 个材质名（用它做撤销/纠错）。"""
     d = bytearray(mod_bytes)
     n = struct.unpack_from("<H", d, 0x0A)[0]
     off = struct.unpack_from("<I", d, 0x2C)[0]
@@ -1656,9 +1300,7 @@ def mod_remove_material_name(mod_bytes, index):
     struct.pack_into("<H", d, 0x0A, n - 1)
     return bytes(d)
 
-
 def check_link(mrl_bytes, mod_bytes):
-    """材质名链接检查：.mod 的材质名哈希必须出现在 .mrl 的描述表里。"""
     info = read_mod_materials(mod_bytes)
     if info is None:
         return None
@@ -1673,13 +1315,6 @@ def check_link(mrl_bytes, mod_bytes):
     return dict(rows=rows, missing=[r for r in rows if not r['ok']],
                 dead_meshes=dead, mesh_mats=info['mesh_mats'])
 
-
-# ============================================================
-# 动画库（v1.9.0）：扫游戏 arc，挑一条材质动画套到当前材质
-# ============================================================
-#: 内置动画预设（从游戏 arc 里原样抽出的动画块，base64）
-#: 内置动画预设（只保留实测有效的三条）
-#: 内置动画预设（只保留实测有效的三条）
 ANIM_PRESETS = [
     dict(name="呼吸·自发光", desc="自发光+漫反射 白→黑→白，90 帧",
          frames=90, tracks=["$Globals.fEmissionColor", "CBMaterial.fDiffuseColor"],
@@ -1695,11 +1330,7 @@ ANIM_PRESETS = [
          frames=30, tracks=['CBMaterial.fReflectiveColor'], blk='AQAAAAgAAAAeAAAABwAEABwAAACA+VzwIAAAABQSgGwUEoBsEQQAAAFIAIUAAAAAzczMPWZmZj+L4Ac/zcxMPwoAAADNzMw9ZmZmP4vgBz+amZk+FAAAAM3MzD1mZmY/i+AHP83MTD8eAAAAzczMPWZmZj+L4Ac/zcxMPw=='),
 ]
 
-
-#: 用户自己保存的动画预设（存在脚本旁边，跟内置预设分开）
-#: 宿主（工坊）可以塞一个「按贴图名取 .tex 字节」的函数进来，UV 拖拽窗口用它当底图
 TEX_PROVIDER = None
-
 
 def set_tex_provider(fn):
     global TEX_PROVIDER
@@ -1708,7 +1339,6 @@ def set_tex_provider(fn):
 USER_PRESET_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "anim_presets_user.json")
 
-
 def load_user_presets():
     try:
         with open(USER_PRESET_PATH, encoding="utf-8") as fh:
@@ -1716,7 +1346,6 @@ def load_user_presets():
         return [p for p in data if isinstance(p, dict) and p.get("blk")]
     except Exception:
         return []
-
 
 def save_user_presets(items):
     try:
@@ -1727,9 +1356,7 @@ def save_user_presets(items):
         print("保存用户预设失败: %s" % exc)
         return False
 
-
 def add_user_preset(name, desc, blk_bytes):
-    """把一段动画块存成用户预设（同名覆盖）。返回 (总数, 是否覆盖)。"""
     items = load_user_presets()
     try:
         ents = parse_anim_block(blk_bytes)
@@ -1755,16 +1382,12 @@ def add_user_preset(name, desc, blk_bytes):
     save_user_presets(items)
     return len(items), replaced
 
-
 def del_user_preset(name):
     items = [p for p in load_user_presets() if p.get("name") != name]
     save_user_presets(items)
 
-
-# ---------------- 材质效果预设 (v1.9.0) ----------------
 EFFECT_PRESET_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                   "mat_effect_presets.json")
-
 
 def load_effect_presets():
     try:
@@ -1776,7 +1399,6 @@ def load_effect_presets():
     except Exception:
         return []
 
-
 def save_effect_presets(items):
     try:
         with open(EFFECT_PRESET_PATH, "w", encoding="utf-8") as fh:
@@ -1785,7 +1407,6 @@ def save_effect_presets(items):
     except Exception as exc:
         print("保存材质效果预设失败: %s" % exc)
         return False
-
 
 def add_effect_preset(name, effect, desc=""):
     items = load_effect_presets()
@@ -1804,7 +1425,6 @@ def add_effect_preset(name, effect, desc=""):
         raise IOError("无法写入 %s" % EFFECT_PRESET_PATH)
     return len(items), False
 
-
 def del_effect_preset(name):
     items = [p for p in load_effect_presets() if p.get("name") != name]
     if not save_effect_presets(items):
@@ -1812,10 +1432,7 @@ def del_effect_preset(name):
     return len(items)
     return len(items)
 
-
-
 def serialize_anim_block(entries):
-    """parse_anim_block 的逆运算：重算所有偏移，写回字节（已有块逐字节一致）。"""
     n = len(entries)
     offs, chunks = [], []
     pos = 4 + 4 * n
@@ -1842,7 +1459,6 @@ def serialize_anim_block(entries):
     head = struct.pack("<I%dI" % n, n, *offs) if n else struct.pack("<I", 0)
     return head + b"".join(chunks)
 
-
 def serialize_anim_track(tr):
     kind = tr["kind"]
     nf = ANIM_KIND_FLOATS.get(kind & 0xF, 1)
@@ -1856,10 +1472,8 @@ def serialize_anim_track(tr):
                 out += struct.pack("<f", float(v))
     return bytes(out)
 
-
 def anim_get_loop(entry):
     return bool(entry["flags"] & 1)
-
 
 def anim_set_loop(entry, loop):
     if loop:
@@ -1868,9 +1482,7 @@ def anim_set_loop(entry, loop):
         entry["flags"] &= ~1
     return entry
 
-
 def anim_scale_keys(entry, new_frames):
-    """按比例把关键帧时间轴缩放到 new_frames（末帧对齐）。"""
     old = entry["frames"] or 1
     new = max(1, int(new_frames))
     for tr in entry["tracks"]:
@@ -1878,7 +1490,7 @@ def anim_scale_keys(entry, new_frames):
         for k in tr["keys"]:
             f = int(round(k[0] * new / float(old)))
             keys.append([f] + list(k[1:]))
-        # 去重 / 排序 / 末帧对齐
+
         keys.sort(key=lambda x: x[0])
         dedup = []
         for k in keys:
@@ -1892,15 +1504,12 @@ def anim_scale_keys(entry, new_frames):
     entry["frames"] = new
     return entry
 
-
 def anim_set_speed(entry, speed):
-    """按倍速缩放整段动画：speed>1 变快（帧数变少），<1 变慢。"""
     speed = float(speed)
     if speed <= 0:
         raise ValueError("倍速要大于 0")
     new_frames = max(1, min(65535, int(round(entry["frames"] / speed))))
     return anim_scale_keys(entry, new_frames)
-
 
 def anim_entry_from_mrl(mrl, mat):
     blk = animation_block(mrl, mat)
@@ -1909,11 +1518,6 @@ def anim_entry_from_mrl(mrl, mat):
     ents = parse_anim_block(blk)
     return (ents[0] if ents else None), ents
 
-
-#: 可打帧的属性：名字 / 常量缓冲 / cb 字 / 变量字 / kind / 每帧浮点数 / 说明
-#: （从游戏 7160 个 mrl 的动画轨道里统计出来的真实取值）
-#: 可 K 帧的属性：名字 / 常量缓冲 / cb 字 / 变量字 / kind（含高位）/ 每帧浮点数 / 说明
-#: kind 的高 4 位不能丢 —— 真实轨道是 0x11 / 0x10 / 0x16 这种，丢了引擎可能不认
 ANIM_PROPS = [
     dict(name='fAlbedoBlendColor', cb='$Globals', cbword=0x7B2C216D, var=0x5B404C01, kind=0x11, n=4, desc='底色混合'),
     dict(name='fAlbedoColor', cb='$Globals', cbword=0x7B2C216D, var=0x5B401801, kind=0x11, n=4, desc='底色'),
@@ -1928,14 +1532,11 @@ ANIM_PROPS = [
     dict(name='fUVTransform3', cb='CBMaterial', cbword=0x6C801214, var=0x85018D01, kind=0x16, n=5, desc='UV 变换 3'),
 ]
 
-
-#: 下拉框里的顺序：卡通/常用属性放前面
 _PRIORITY = ["fConstantColor", "fTransparency", "fUVTransform", "fEmissionColor",
              "fDiffuseColor", "fReflectiveColor", "fSpecularColor", "fUVTransform2",
              "fUVTransform3", "fAlbedoColor", "fAlbedoBlendColor"]
 ANIM_PROPS.sort(key=lambda p: _PRIORITY.index(p["name"])
                 if p["name"] in _PRIORITY else 99)
-
 
 def prop_by_name(name):
     for p in ANIM_PROPS:
@@ -1943,12 +1544,7 @@ def prop_by_name(name):
             return p
     return None
 
-
 def anim_structure_hint(var):
-    """从内置预设里找一段同属性的轨道，抄它的 flags 低位 / 动画名哈希。
-
-    （实测：合成块 flags 写成 0x...05 时游戏不播，原装块是 0x...07）
-    """
     import base64 as _b64
     for p in ANIM_PRESETS:
         try:
@@ -1962,22 +1558,18 @@ def anim_structure_hint(var):
                     return dict(flags=e["flags"], name=e["name"], frames=e["frames"])
     return None
 
-
 def make_anim_track(prop, keys):
-    """按属性表造一条轨道。keys = [(帧, v1..vn), ...]"""
     return dict(cb=prop["cbword"], kind=prop["kind"], var=prop["var"],
                 keys=[[int(k[0])] + [float(x) for x in k[1:]] for k in keys])
 
-
 def new_anim_block(frames=90, loop=True, tracks=None, hint=None):
-    """从零造一段动画块（可空）。hint 来自 anim_structure_hint()。"""
     tracks = list(tracks or [])
     cbs = []
     for tr in tracks:
         if tr["cb"] not in cbs:
             cbs.append(tr["cb"])
     flags = (((len(tracks) << 2) & 0xFFFC)
-             | (3 if loop else 2)            # 低 2 位：3=循环，2=不循环（游戏里就这么写的）
+             | (3 if loop else 2)
              | ((len(cbs) * 4) << 16))
     name = (zlib.crc32(b"Solid") ^ 0xFFFFFFFF) & 0xFFFFFFFF
     if hint:
@@ -1986,19 +1578,11 @@ def new_anim_block(frames=90, loop=True, tracks=None, hint=None):
     entry = dict(frames=int(frames), flags=flags, name=name, cbs=cbs, tracks=tracks)
     return serialize_anim_block([entry])
 
-
-# ---------------- 透明呼吸（2026-11-14） ----------------
-# 实测（weapon/w01/131.arc 材质 2）：只把动画搬过去，目标材质还是不透明 —— 只能看到
-# 自发光"变黑"。要看见"变透明↔不透明"，材质的渲染状态必须同时是：
-#   extra[0] = BSBlendAlpha、extra[2] = RSMeshBias12、extra[4] = 0x918C0000
-#   参数块 +0x64 = FAlbedoMap、+0xA0 = FTransparencyAlpha
 TRANS_EXTRAS = {0: 0x23BAF188, 2: 0x5342A1CE, 4: 0x918C0000}
 TRANS_WORDS = {0x64: 0xA826A57E, 0xA0: 0x8E54A573}
 TRANS_ANIM_NAME = 0xF05CF980
 
-
 def make_transparency_anim(frames=120, low=0.35):
-    """造一段"透明度呼吸"动画块（low ↔ 1.0 循环）。"""
     prop = prop_by_name("fTransparency")
     if prop is None:
         return b""
@@ -2009,9 +1593,7 @@ def make_transparency_anim(frames=120, low=0.35):
                           hint=dict(flags=0x00040007, name=TRANS_ANIM_NAME,
                                     frames=frames))
 
-
 def apply_transparency(f, index, frames=120, low=0.35):
-    """给材质 index 开透明混合 + 透明函数，并挂上透明呼吸动画。"""
     m = f.materials[index]
     if m.size != 800:
         raise ValueError("透明呼吸只支持 800B 标准材质（当前 %d B）" % m.size)
@@ -2019,7 +1601,6 @@ def apply_transparency(f, index, frames=120, low=0.35):
     blk = make_transparency_anim(frames, low)
     f.set_animation(index, blk)
     return len(blk)
-
 
 try:
     _tb = make_transparency_anim(120)
@@ -2032,11 +1613,9 @@ try:
 except Exception:
     pass
 
-
 def anim_add_key(entry, prop, frame, values):
-    """往 entry 里打一帧（同属性的轨道不存在就建，同帧号就覆盖）。"""
     var = prop["var"]
-    # 名字用游戏里真实存在的（自己编的 'Solid' 引擎可能不认）
+
     if entry.get("name") == (zlib.crc32(b"Solid") ^ 0xFFFFFFFF) & 0xFFFFFFFF:
         h = anim_structure_hint(var)
         if h:
@@ -2062,7 +1641,6 @@ def anim_add_key(entry, prop, frame, values):
     tr["keys"].sort(key=lambda x: x[0])
     return tr
 
-
 def anim_drop_track(entry, var):
     entry["tracks"] = [x for x in entry["tracks"] if x["var"] != var]
     cbs = []
@@ -2073,11 +1651,6 @@ def anim_drop_track(entry, var):
     entry["flags"] = (((len(entry["tracks"]) << 2) & 0xFFFC)
                       | (entry["flags"] & 0x3) | ((len(cbs) * 4) << 16))
 
-
-
-
-
-#: 材质模板：描述符 60 字节 + 参数块
 FAMILY_SWAPS = [
     ("卡通", 0x3C8994E1),
     ("平光(不受光)", 0x23823D1B),
@@ -2093,9 +1666,7 @@ MAT_TEMPLATES = [
          blob='Gz2CI4WGDvVgAgAAjtGx07mRE7jOoUJTDcANIQAAnJEAAAAAAAAAAAAAAAAAAAAARAIAAAACAACgCgAAwM39Xuy1yV3vVSB4wc1NIaAAAAAUEoBswM0NX+0F6dDwpXnXwM0dX/HFA9TxxQPUwM0tX+5l4KPydfZlwc3dFiABAABtISx7wM3dV3XHq4x95XYcw80dNwEAAABx8wbNws0tIiKSp8oikqfKwM0Nd3HXfD5wV9o2wM0td3PXPmBy1ziUwM0tV3Zn9j5y1R0XwM0tWqOl6mOiZf3+AAAAAAAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AACBBAACAPwAAAIAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAgAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAACAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AAIA/AAAAAJqZGT8K1yM8AACAPwAAgEAAAIBCAAAAAAAAAAAAAIA/AACAPwAAgD8AAAAAAACAPwAAgD8AAIA/zczMPQAAAD8AAAA/AAAAPwAAAAAAAIA/AACAPwAAAAAAAAAAAAAAAAAAAADNzEw9zcxMPQAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AAIBBAAAAPwAAAD8AAAA/AAAAAAAAgD8AAIA/AACAPwAAgD+amZk+AACAPwAAAAAAAAAAsHKoPqMG8z6TGMQ+AAAAAAAAAAAAAIA/AAAAAAAAgD9Mpqo+AACAPwAAgD/NzEw+AACAPwAAgD8AAIA/AAAAAAAAgD8AAIA/AACAPwAAAAA='),
 ]
 
-
 def _arc_table(data):
-    """只读 arc 表，不解压。返回 [(name, hash, csz, flag, off)]。"""
     if data[:4] != b'ARC\x00':
         return []
     _v, count = struct.unpack_from('<HH', data, 4)
@@ -2107,9 +1678,7 @@ def _arc_table(data):
         out.append((name, h, csz, flag, ofs))
     return out
 
-
 def mrl_from_arc(path):
-    """从一个 .arc 里取出 .mrl 字节（只解压小条目）。"""
     data = open(path, 'rb').read()
     for name, _h, csz, _flag, ofs in _arc_table(data):
         if '.' in os.path.basename(name) or not csz or csz > 262144:
@@ -2122,9 +1691,7 @@ def mrl_from_arc(path):
             return body
     return None
 
-
 def animation_block(mrl, index):
-    """取某个材质的动画块（没有就 None）。"""
     if mrl[:4] != b'MRL\x00':
         return None
     n = struct.unpack_from('<I', mrl, 8)[0]
@@ -2137,9 +1704,7 @@ def animation_block(mrl, index):
         return None
     return mrl[ao:ao + sz]
 
-
 def anim_label(rec):
-    """一句话描述这条动画（给列表用）。"""
     bits = []
     for tr in rec['tracks'][:3]:
         k = tr['keys']
@@ -2149,9 +1714,7 @@ def anim_label(rec):
         bits.append('%s %s→%s' % (tr['var'], first, last))
     return '; '.join(bits)[:120]
 
-
 def scan_animation_library(arc_root, progress=None):
-    """扫 arc_root 下所有 .arc，返回 [{arc, mat, frames, size, tracks, label}]。"""
     out = []
     n_arc = 0
     for dirpath, _dirs, files in os.walk(arc_root):
@@ -2205,13 +1768,7 @@ def scan_animation_library(arc_root, progress=None):
         progress('完成：%d 个 arc / %d 条动画' % (n_arc, len(out)))
     return out
 
-
 def dump_fields(path, out_csv=None):
-    """把一份 .mrl 的**全部字段**导出成可逐项对比的形式.
-
-    用途: 拿一份"已知外观"的 .mrl (例如游戏里表现就是平面无阴影的材质)
-    和普通材质对比, 逐项找出真正控制 shader 的字段。
-    """
     f = MrlFile(path)
     rows = []
 
@@ -2246,14 +1803,7 @@ def dump_fields(path, out_csv=None):
             w.writerows(rows)
     return rows
 
-
 def scan_folder(folder, recursive=True):
-    """扫描一个文件夹里所有 .mrl, 统计出现的哈希.
-
-    这是找"另一种 shader"的正确工具: 把所有能拿到的 .mrl 扫一遍,
-    看描述表第一个 dword (疑似 shader/类型哈希) 一共出现过几种值。
-    如果某种材质在游戏里表现完全不同 (例如平面无阴影), 它的这个值很可能不同。
-    """
     import glob as _glob
     pat = os.path.join(folder, "**", "*.mrl") if recursive else os.path.join(folder, "*.mrl")
     files = sorted(_glob.glob(pat, recursive=recursive))
@@ -2270,19 +1820,7 @@ def scan_folder(folder, recursive=True):
                 "%s#%d" % (os.path.basename(p), m.index))
     return files, total, by_h0
 
-
 def catalog_shaders(folder, recursive=True, out_csv=None):
-    """把文件夹里所有 .mrl 的材质按**完整 shader 签名**分组。
-
-    shader 签名 = name_hash (描述表 +0x00) + 5 个 extra_hashes (+0x0C..+0x1C)。
-    实测 name_hash 全场常量 0x5FB0EBE4, 而 extra_hashes 里有两个会随材质微变,
-    所以 shader/参数集由「name_hash + extra_hashes」共同决定。
-
-    这是找"另一种 shader"(例如平面无阴影的卡通材质) 的正确工具:
-    把整个 romfs 里解出来的 .mrl 全扫一遍, 看一共出现过几种签名,
-    每种签名挑一个样本, 用 --apply / copy_shader_from_file 套到目标材质上,
-    进游戏逐个验证哪个是你要的效果。
-    """
     import glob as _glob
     pat = os.path.join(folder, "**", "*.mrl") if recursive else os.path.join(folder, "*.mrl")
     files = sorted(_glob.glob(pat, recursive=recursive))
@@ -2309,11 +1847,6 @@ def catalog_shaders(folder, recursive=True, out_csv=None):
             w.writerows(rows)
     return files, total, by_sig
 
-
-# ============================================================
-# 自检
-# ============================================================
-
 def selftest(paths):
     ok = True
     for p in paths:
@@ -2329,7 +1862,7 @@ def selftest(paths):
             ok = False
         for m in f.materials:
             print("      %s" % m.summary())
-        # preset must change bytes in a controlled way
+
         before = f.patch_bytes()
         apply_shader_family(f, [0], 0x3C8994E1)
         after = f.patch_bytes()
@@ -2339,14 +1872,7 @@ def selftest(paths):
     print("SELFTEST:", "ALL OK" if ok else "FAILED")
     return ok
 
-
-# ============================================================
-# 图形界面
-# ============================================================
-
-
 def apply_shader_family(file, indices, name_hash):
-    """只改 nameHash (shader 家族), 不动 extra hashes / paramHash。"""
     n = 0
     for i in indices:
         if not (0 <= i < len(file.materials)):
@@ -2355,14 +1881,8 @@ def apply_shader_family(file, indices, name_hash):
         n += 1
     return n
 
-
 def batch_apply_family(folder, name_hash, recursive=True, dry_run=False,
                        backup=True, verbose=True):
-    """批量把文件夹里所有 .mrl 的 nameHash 改成指定 shader 家族。
-
-    返回 (改动的文件数, 改动的材质数, 跳过的文件数)。
-    默认先给原文件做 .bak 备份 (已存在则不覆盖)。
-    """
     import glob
     import shutil
 
@@ -2410,16 +1930,8 @@ def batch_apply_family(folder, name_hash, recursive=True, dry_run=False,
             print("  ...已处理 %d 个文件" % nf)
     return nf, nm, skip
 
-
 def batch_convert_family(folder, target_hash, recursive=True, dry_run=False,
                          backup=True, verbose=True, only=None, keep_values=True):
-    """批量做**完整**家族转换 (nameHash + flag + extra + 参数块).
-
-    与 `batch_apply_family` 的区别: 那个只改 nameHash, 参数块布局不变 ——
-    实测那会让引擎按错的偏移读参数。这里换成完整转换。
-
-    返回 (改动文件数, 改动材质数, 跳过数)。
-    """
     import glob
     import shutil
 
@@ -2464,9 +1976,7 @@ def batch_convert_family(folder, target_hash, recursive=True, dry_run=False,
             print("  ...已处理 %d 个文件" % nf)
     return nf, nm, skip
 
-
 def resolve_family(token):
-    """把家族参数解析成 nameHash。支持 序号(0起) / 名字 / 0x十六进制 / 十进制。"""
     t = str(token).strip()
     names = [p[0] for p in FAMILY_PRESETS]
     hashes = [p[1] for p in FAMILY_PRESETS]
@@ -2486,10 +1996,7 @@ def resolve_family(token):
             return h
     raise ValueError("无法识别的家族: %r" % token)
 
-
-
 def _enable_dpi_awareness():
-    """让 Windows 按真实 DPI 渲染 —— 不做的话高分屏上整个窗口被系统拉伸，又糊又显示不全。"""
     try:
         import ctypes
         try:
@@ -2498,7 +2005,6 @@ def _enable_dpi_awareness():
             ctypes.windll.user32.SetProcessDPIAware()
     except Exception:
         pass
-
 
 def run_gui(initial=None, parent=None):
     import tkinter as tk
@@ -2528,10 +2034,9 @@ def run_gui(initial=None, parent=None):
     if not _embed:
         root.protocol("WM_DELETE_WINDOW", _on_close)
 
-    # 窗口按屏幕大小自适应（小屏也不会超出屏幕）
     _sw, _sh = root.winfo_screenwidth(), root.winfo_screenheight()
     try:
-        _k = float(root.tk.call("tk", "scaling")) / (96.0 / 72.0)   # 1.0 = 100%
+        _k = float(root.tk.call("tk", "scaling")) / (96.0 / 72.0)
     except Exception:
         _k = 1.0
     _k = max(1.0, min(3.0, _k))
@@ -2542,7 +2047,6 @@ def run_gui(initial=None, parent=None):
     if not _embed:
         root.minsize(min(int(900 * _k), _w), min(int(560 * _k), _h))
 
-    # 统一外观
     _UI = "Microsoft YaHei UI"
     style = ttk.Style()
     try:
@@ -2566,7 +2070,6 @@ def run_gui(initial=None, parent=None):
     except Exception:
         pass
 
-    # ---- 标题栏 ----
     header = ttk.Frame(root, padding=(10, 8, 10, 2))
     header.pack(fill="x")
     ttk.Label(header, text="MrlEditor", style="Header.TLabel").pack(side="left")
@@ -2583,7 +2086,6 @@ def run_gui(initial=None, parent=None):
     body.add(left, weight=1)
     body.add(right, weight=2)
 
-    # ---- 左：材质列表（带滚动条） ----
     lf = ttk.LabelFrame(left, text=" 材质 ", padding=4)
     lf.pack(fill="both", expand=True)
     mat_list = tk.Listbox(lf, exportselection=False, font=(_UI, 9), activestyle="none",
@@ -2596,7 +2098,6 @@ def run_gui(initial=None, parent=None):
     _msb.pack(side="right", fill="y")
     mat_list.pack(side="left", fill="both", expand=True)
 
-    # ---- 右：可滚动内容区（内容比窗口高时能滚，不会被截断） ----
     _wrap = ttk.Frame(right)
     _wrap.pack(fill="both", expand=True)
     _canvas = tk.Canvas(_wrap, highlightthickness=0, background="#f4f5f7")
@@ -2612,7 +2113,7 @@ def run_gui(initial=None, parent=None):
     _canvas.bind("<Configure>", lambda e: _canvas.itemconfigure(_cw, width=e.width))
     _canvas.configure(xscrollincrement=24)
     def _on_wheel(e):
-        # 只有指针在右栏范围内才滚，别抢左边列表/其它窗口的滚轮
+
         px, py = _canvas.winfo_pointerxy()
         x0, y0 = _canvas.winfo_rootx(), _canvas.winfo_rooty()
         if x0 <= px <= x0 + _canvas.winfo_width() and y0 <= py <= y0 + _canvas.winfo_height():
@@ -2620,14 +2121,12 @@ def run_gui(initial=None, parent=None):
     _canvas.bind_all("<MouseWheel>", _on_wheel)
     right = inner
 
-    # ---- 贴图区 ----
     tex_frame = ttk.LabelFrame(right, text=" 贴图（路径 = 实际加载的文件名） ", padding=4)
     tex_frame.pack(fill="x", pady=(2, 6))
     tex_box = ttk.Frame(tex_frame)
     tex_box.pack(fill="x")
     tex_entries = []
 
-    # ---- 贴图表增删（2026-11-14）：加一条 arc 条目路径，材质用槽号指过去 ----
     def _tex_add():
         ff = state["file"]
         if not ff:
@@ -2641,7 +2140,7 @@ def run_gui(initial=None, parent=None):
             return
         try:
             idx = ff.add_texture_entry(nm.strip())
-        except Exception as exc:                        # noqa: BLE001
+        except Exception as exc:
             messagebox.showerror("加贴图", str(exc))
             return
         _refresh_tex()
@@ -2663,7 +2162,7 @@ def run_gui(initial=None, parent=None):
             return
         try:
             n = ff.delete_texture_entry(index)
-        except Exception as exc:                        # noqa: BLE001
+        except Exception as exc:
             messagebox.showerror("删贴图", str(exc))
             return
         _refresh_tex()
@@ -2679,17 +2178,14 @@ def run_gui(initial=None, parent=None):
               text="（序号 1 起 = 材质的「贴图引用槽号」；路径 = arc 里同名条目）",
               foreground="#9aa3ae").pack(side="left", padx=(6, 0))
 
-    # ---- 参数区 ----
     par_frame = ttk.LabelFrame(right, text=" 材质参数（只列出会变的几个 float） ", padding=4)
     par_frame.pack(fill="x", pady=(0, 6))
     grid = ttk.Frame(par_frame)
     grid.pack(fill="x")
     float_vars = {}
-    slot_rows = []          # [(slot_dict, [StringVar,...]), ...]
+    slot_rows = []
 
-    # ---- 先声明回调 (按钮回调要引用它们, 所以放在建控件之前) ----
     def _apply_slot(slot, vars_):
-        """整槽写入 (带范围钳制)."""
         f = state["file"]
         sel = mat_list.curselection()
         if not f or not sel:
@@ -2702,7 +2198,6 @@ def run_gui(initial=None, parent=None):
         _refresh_detail()
 
     def _pick_color(slot, vars_):
-        """弹系统取色器, 把 RGB 写进这个颜色槽."""
         try:
             from tkinter import colorchooser
         except Exception:
@@ -2727,7 +2222,6 @@ def run_gui(initial=None, parent=None):
             vars_[k].set("%.4f" % rgb[k])
         _apply_slot(slot, vars_)
 
-    # ---- 参数表 ----
     show_unnamed = tk.BooleanVar(value=False)
     show_raw = tk.BooleanVar(value=False)
     opts = ttk.Frame(par_frame)
@@ -2737,13 +2231,12 @@ def run_gui(initial=None, parent=None):
                     command=lambda: _toggle_rows()).pack(side="right")
     ttk.Checkbutton(opts, text="显示底层字段", variable=show_raw,
                     command=lambda: _toggle_raw()).pack(side="right", padx=8)
-    # 半透明模板（整块替换）。套用时会保留原材质的贴图序号，不会再用错贴图。
+
     for _ti, _tpl in enumerate(MAT_TEMPLATES):
         ttk.Button(opts, text=_tpl["name"], width=11,
                    command=(lambda i=_ti: _apply_template(i))
                    ).pack(side="right", padx=(0, 6))
 
-    # ---- 材质效果：复制 / 粘贴 / 用户预设（v1.9.0） ----
     def _fx_sel():
         f, sel = state["file"], mat_list.curselection()
         if not f or not sel:
@@ -2777,7 +2270,7 @@ def run_gui(initial=None, parent=None):
             return
         try:
             f.apply_material_effect(i, clip)
-        except Exception as exc:                        # noqa: BLE001
+        except Exception as exc:
             messagebox.showerror("粘贴效果", str(exc))
             return
         _refresh_list()
@@ -2800,7 +2293,7 @@ def run_gui(initial=None, parent=None):
             return
         try:
             total, replaced = add_effect_preset(nm.strip(), eff)
-        except Exception as exc:                        # noqa: BLE001
+        except Exception as exc:
             messagebox.showerror("保存材质效果预设", str(exc))
             return
         _fx_refresh_combo()
@@ -2823,7 +2316,7 @@ def run_gui(initial=None, parent=None):
             return
         try:
             f.apply_material_effect(i, rec)
-        except Exception as exc:                        # noqa: BLE001
+        except Exception as exc:
             messagebox.showerror("材质效果预设", str(exc))
             return
         _refresh_list()
@@ -2841,7 +2334,7 @@ def run_gui(initial=None, parent=None):
             return
         try:
             del_effect_preset(name)
-        except Exception as exc:                        # noqa: BLE001
+        except Exception as exc:
             messagebox.showerror("删除材质效果预设", str(exc))
             return
         preset_var.set("")
@@ -2868,7 +2361,7 @@ def run_gui(initial=None, parent=None):
             return
         try:
             n = apply_transparency(f, i, 120)
-        except Exception as exc:                        # noqa: BLE001
+        except Exception as exc:
             messagebox.showerror("透明呼吸", str(exc))
             return
         _refresh_list()
@@ -2884,7 +2377,6 @@ def run_gui(initial=None, parent=None):
               foreground="#9aa3ae").pack(side="left", padx=(8, 0))
     _fx_refresh_combo()
 
-    # ---- 贴图引用槽号（材质参数块 +0x7C 的 1 基槽号） ----
     def _refresh_slot_choices():
         f = state["file"]
         sel = mat_list.curselection()
@@ -2912,7 +2404,7 @@ def run_gui(initial=None, parent=None):
             return
         try:
             slot = f.set_material_tex_slot(i, int(head))
-        except Exception as exc:                        # noqa: BLE001
+        except Exception as exc:
             messagebox.showerror("贴图引用槽号", str(exc))
             return
         _refresh_detail()
@@ -3046,10 +2538,8 @@ def run_gui(initial=None, parent=None):
 
     _toggle_rows()
 
-    # ---- 材质动画（按属性 K 帧） ----
     anim_box = ttk.LabelFrame(right, text=" 材质动画（选属性 → 填帧和值 → K 帧） ", padding=4)
-    # 动画编辑已移到工坊「动画」页 + 时间轴，这里不再显示
-    # （控件仍创建，只是不 pack，_refresh_detail 里的引用才不会炸）
+
     anim_info = ttk.Label(anim_box, text="没有选中材质", foreground="#5a6472")
     anim_info.pack(anchor="w", pady=(0, 2))
 
@@ -3377,13 +2867,12 @@ def run_gui(initial=None, parent=None):
     tr_tv.bind("<<TreeviewSelect>>", _show_keys)
     key_tv.bind("<<TreeviewSelect>>", _pick_key)
 
-    # ---- 动画库（独立窗口） ----
     def _open_lib_window():
         win = tk.Toplevel(root)
         _tops.append(win)
         win.title("动画库 — 挑一段材质动画套到当前材质")
         _sw3, _sh3 = root.winfo_screenwidth(), root.winfo_screenheight()
-        # 大小在内容建好后按需要自适应（见函数末尾 fit_window）
+
         top = ttk.Frame(win, padding=(8, 8, 8, 4))
         win.after(30, lambda w=win: paint(w))
         top.pack(fill="x")
@@ -3747,7 +3236,6 @@ def run_gui(initial=None, parent=None):
         messagebox.showinfo("已导出", p)
 
     def _show_meshmap(mod_path):
-        """弹窗：每个网格用哪个材质、能不能在 mrl 里找到；可以改并另存 .mod。"""
         f = state["file"]
         if not f or not mod_path:
             return None
@@ -3818,7 +3306,6 @@ def run_gui(initial=None, parent=None):
 
         _fill()
 
-        # ---- 编辑区：两行，避免窄窗口把按钮挤出去 ----
         edit = ttk.Frame(win)
         edit.pack(fill="x", padx=6, pady=(2, 0))
         row1 = ttk.Frame(edit)
@@ -3871,7 +3358,7 @@ def run_gui(initial=None, parent=None):
                 return
             info["names"] = mod_material_names(state["modbytes"])
             pick["values"] = ["%d — %s" % (i, n) for i, n in enumerate(info["names"])]
-            # 自动把这个名字绑到"还没有名字的 mrl 材质"上，否则网格选了也拿不到材质
+
             bound = None
             mrl = state.get("file")
             if mrl:
@@ -3893,7 +3380,6 @@ def run_gui(initial=None, parent=None):
                    command=_add_mat_name).pack(side="left", padx=(6, 0))
 
         def _align_names():
-            """按序号把 .mod 的名字写回 mrl 材质（材质0←名字0，材质1←名字1…）。"""
             mrl = state.get("file")
             if not mrl:
                 messagebox.showinfo("对齐材质名", "先打开一个 .mrl")
@@ -3985,9 +3471,9 @@ def run_gui(initial=None, parent=None):
         for k in targets:
             try:
                 if full:
-                    f.convert_family_full(k, name_hash)      # 换家族 + 换参数块布局
+                    f.convert_family_full(k, name_hash)
                 else:
-                    f.set_family_hash(k, name_hash)          # 只换家族哈希（旧版做法）
+                    f.set_family_hash(k, name_hash)
                 done += 1
             except Exception as exc:
                 failed += 1
@@ -4031,7 +3517,6 @@ def run_gui(initial=None, parent=None):
                       ("\n失败 %d 个" % failed) if failed else "") + why)
         messagebox.showinfo("家族已切换", msg)
 
-    # ---- 按钮区 ----
     bar = ttk.Frame(root, padding=(6, 2))
     bar.pack(fill="x")
     ttk.Button(bar, text="打开 .mrl", command=do_open).pack(side="left")
@@ -4198,7 +3683,6 @@ def run_gui(initial=None, parent=None):
         win3.after(30, lambda w=win3: paint(w))
         frm3.pack(fill="both", expand=True)
 
-        # 底图：从宿主要当前材质用到的贴图
         tex_bytes = None
         tex_name = ""
         try:
@@ -4403,8 +3887,7 @@ def run_gui(initial=None, parent=None):
             messagebox.showerror("打开失败", str(exc))
 
     if UI_TEST:
-        # 无人值守: 完整构建一遍控件树, 刷新一次, 然后关闭。
-        # 用于验证参数表等新增控件真的能建起来 (老 smoketest 只建空窗口, 测不到)。
+
         root.update_idletasks()
         root.update()
         print("   DPI: 屏幕 %dx%d  tk scaling %.3f  窗口 %dx%d"
@@ -4481,21 +3964,15 @@ def run_gui(initial=None, parent=None):
     if not _embed:
         root.mainloop()
 
-
 def _walk(w):
-    """遍历 tkinter 控件树."""
     yield w
     for c in w.winfo_children():
         for x in _walk(c):
             yield x
 
-
-#: 由 --uitest 置位: 构建完整控件树后立即关闭 (无人值守验证用)
 UI_TEST = False
 
-# ============================================================
 def fit_window(win, min_w=820, min_h=420, slack_w=0.94, slack_h=0.92):
-    """按内容需要调整窗口大小（DPI 感知），保证没有控件被挤出可视区。"""
     try:
         win.update_idletasks()
         sw = win.winfo_screenwidth()
@@ -4511,18 +3988,14 @@ def fit_window(win, min_w=820, min_h=420, slack_w=0.94, slack_h=0.92):
     except Exception:
         pass
 
-
 def _ask_string(title, prompt, initial=""):
-    """弹输入框；MHGU_TEST_ANSWER 有值时直接返回它（供 --uitest 无头跑）。"""
     auto = os.environ.get("MHGU_TEST_ANSWER")
     if auto is not None:
         return auto
     from tkinter import simpledialog
     return simpledialog.askstring(title, prompt, initialvalue=initial)
 
-
 def gui_smoketest():
-    """检查 tkinter 可用 (无人值守验证)."""
     import tkinter as tk
     root = tk.Tk()
     root.withdraw()
@@ -4533,7 +4006,6 @@ def gui_smoketest():
     root.update()
     root.destroy()
     print("GUI SMOKETEST: tkinter OK")
-
 
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:]]
@@ -4574,7 +4046,7 @@ if __name__ == "__main__":
             folder, nh, recursive=not norec, dry_run=dry, backup=not nobak)
         print("\n完成: 改动 %d 个文件 / %d 份材质, 跳过 %d 个" % (nf, nm, skip))
     elif "--texture" in args:
-        # 改贴图引用路径: --texture <文件> <贴图下标> <新路径> [输出]
+
         args.remove("--texture")
         if len(args) < 3:
             print("用法: python MrlEditor.py --texture <文件.mrl> <贴图序号 1起>"
@@ -4596,7 +4068,7 @@ if __name__ == "__main__":
         print("     -> %s" % _path)
         print("已写入:", _out)
     elif "--texbind" in args:
-        # 改材质贴图绑定: --texbind <文件> <材质下标> <槽号1基> [输出]
+
         args.remove("--texbind")
         if len(args) < 3:
             print("用法: python MrlEditor.py --texbind <文件.mrl> <材质下标> <槽号1起> [输出.mrl]")
@@ -4617,7 +4089,7 @@ if __name__ == "__main__":
         print("材质 %d: 贴图槽 %d -> %d" % (_idx, _old, _slot))
         print("已写入:", _out)
     elif "--params" in args:
-        # 列出某个 .mrl 的可编辑参数槽位
+
         args.remove("--params")
         if not args:
             print("用法: python MrlEditor.py --params <文件.mrl> [材质下标]")
@@ -4637,7 +4109,7 @@ if __name__ == "__main__":
                      str([round(v, 3) for v in s["values"]]), s["min"], s["max"],
                      s["evidence"][:52]))
     elif "--set" in args:
-        # 改参数: --set <文件> <材质> <槽位> <值[,值,值]> [输出]
+
         args.remove("--set")
         if len(args) < 4:
             print("用法: python MrlEditor.py --set <文件.mrl> <材质下标> <槽位名或下标>"
@@ -4676,7 +4148,7 @@ if __name__ == "__main__":
                          x["block_expected"],
                          "精确命中 OK" if x["exact_layout"] else "用同家族其它布局的档案"))
     elif "--cfamily" in args:
-        # 完整家族转换: --cfamily <文件> <材质> <目标hash> [输出]
+
         args.remove("--cfamily")
         if len(args) < 3:
             print("用法: python MrlEditor.py --cfamily <文件.mrl> <材质下标> "
@@ -4729,7 +4201,7 @@ if __name__ == "__main__":
             print("%-16s %-8s %-12s %s" % r)
         print("共 %d 项" % len(rows))
     elif "--normalmap" in args:
-        # --normalmap <文件> <材质> <法线贴图路径> [输出] [槽位]
+
         args.remove("--normalmap")
         if len(args) < 3:
             print("用法: --normalmap <文件.mrl> <材质下标> <贴图路径> [输出] [槽位=0]")
@@ -4967,7 +4439,7 @@ if __name__ == "__main__":
     elif "--guitest" in args:
         gui_smoketest()
     elif "--uitest" in args:
-        # 真实构建控件树 (含参数表), 无人值守
+
         args.remove("--uitest")
         src = args[0] if args else None
         if not src or not os.path.isfile(src):
@@ -4979,4 +4451,3 @@ if __name__ == "__main__":
         sys.exit(run_gui(src if src and os.path.isfile(src) else None) or 0)
     else:
         run_gui(args[0] if args else None)
-

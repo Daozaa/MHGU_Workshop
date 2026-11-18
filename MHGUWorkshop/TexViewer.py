@@ -1,15 +1,10 @@
-# -*- coding: utf-8 -*-
-"""贴图查看器：打开 .tex 看大图，也能用 PNG 替换（自动按原模板重编码）。"""
-
 import os
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import texview
 
-
 def photo_to_rgba(img):
-    """Tk PhotoImage -> (w, h, rgba bytes)。慢一点但不需要 PIL。"""
     w, h = img.width(), img.height()
     buf = bytearray(w * h * 4)
     for y in range(h):
@@ -30,9 +25,7 @@ def photo_to_rgba(img):
                 buf[o + 3] = 255
     return w, h, bytes(buf)
 
-
 def fit_nearest(rgba, w, h, nw, nh):
-    """最近邻缩放到 nw×nh。"""
     if (w, h) == (nw, nh):
         return rgba
     out = bytearray(nw * nh * 4)
@@ -46,7 +39,6 @@ def fit_nearest(rgba, w, h, nw, nh):
             do = drow + x * 4
             out[do:do + 4] = rgba[so:so + 4]
     return bytes(out)
-
 
 class TexViewer(tk.Toplevel):
     def __init__(self, master, tex_bytes, on_replace=None, name=""):
@@ -84,7 +76,6 @@ class TexViewer(tk.Toplevel):
         self._load_photo()
         self.after(150, self.fit)
 
-    # ---------------- 显示 ----------------
     def _load_photo(self):
         try:
             self.photo = texview.photo_image(self, self.data, 1024)
@@ -93,7 +84,6 @@ class TexViewer(tk.Toplevel):
             messagebox.showerror("贴图", "解码失败：%s" % exc)
 
     def _shown(self):
-        """按当前 zoom 生成一个整数倍缩放副本（Tk PhotoImage 只支持整数 zoom/subsample）。"""
         if not self.photo:
             return None
         z = self.zoom
@@ -124,7 +114,7 @@ class TexViewer(tk.Toplevel):
             return
         cw = max(self.canvas.winfo_width(), 120)
         ch = max(self.canvas.winfo_height(), 120)
-        if cw <= 120:            # 画布还没铺开，等一下再算
+        if cw <= 120:
             self.after(120, self.fit)
             return
         self.zoom = max(0.05, min(1.0, cw / self.photo.width(),
@@ -164,7 +154,6 @@ class TexViewer(tk.Toplevel):
         self.pan = (px + ev.x - x0, py + ev.y - y0)
         self.redraw()
 
-    # ---------------- 导出 / 替换 ----------------
     def export_png(self):
         p = filedialog.asksaveasfilename(
             parent=self, title="导出 PNG", defaultextension=".png",
@@ -210,7 +199,6 @@ class TexViewer(tk.Toplevel):
         self.on_replace(new_tex)
         messagebox.showinfo("替换", "已替换（%d 字节）\n\n记得在工坊里「原地保存」写回 arc。"
                             % len(new_tex))
-
 
 def open_viewer(master, tex_bytes, on_replace=None, name=""):
     return TexViewer(master, tex_bytes, on_replace=on_replace, name=name)

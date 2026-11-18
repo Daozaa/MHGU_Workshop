@@ -1,13 +1,3 @@
-# -*- coding: utf-8 -*-
-"""MHGU 工坊 3.0.0 —— arc 浏览器 + 材质编辑器（主题 / 设置 / 动效）
-
-新增：
-  * 主题预设：暗夜紫（默认，黑灰+紫）、石墨黑、深海蓝、暗血红、亮白
-  * 设置窗口：切换主题、窗口不透明度、字号、标题栏背景图（近似模糊）、动效开关
-  * 动效：启动淡入、树行悬停高亮、打开 arc 时的进度条
-  * 半透明：整窗 alpha（Windows 支持）
-  * 设置自动保存到 MHGUWorkshop.json
-"""
 import json
 import os
 import shutil
@@ -25,7 +15,6 @@ EXT = {b'TEX\x00': '.tex', b'MOD\x00': '.mod', b'MRL\x00': '.mrl',
        b'CTC\x00': '.ctc', b'XFS\x00': '.xfs', b'ADR\x00': '.adr',
        b'EMS\x00': '.ems', b'SBC\x00': '.sbc'}
 
-#: 条目表里的 hash 是按 magic 固定的官方常量（和路径无关，游戏按名字查条目）
 ARC_HASH_BY_MAGIC = {
     b'TEX\x00': 0x241F5DEB,
     b'MRL\x00': 0x2749C8A8,
@@ -79,7 +68,6 @@ THEME_ORDER = ['dark-purple', 'graphite', 'deep-blue', 'dark-red', 'light']
 
 DEF_SETTINGS = dict(theme='light', opacity=100, font_size=9, animations=True)
 
-
 def load_settings():
     s = dict(DEF_SETTINGS)
     try:
@@ -91,7 +79,6 @@ def load_settings():
         s['theme'] = DEF_SETTINGS['theme']
     return s
 
-
 def save_settings(s):
     try:
         with open(SETTINGS, 'w', encoding='utf-8') as fh:
@@ -99,8 +86,6 @@ def save_settings(s):
     except Exception:
         pass
 
-
-# ---------------------------------------------------------------- arc 读写
 def parse_arc(data):
     if data[:4] != MAGIC:
         raise ValueError('不是 .arc 文件')
@@ -120,10 +105,9 @@ def parse_arc(data):
                         flag_comp=bool(flag & 0x40000000)))
     return dict(ver=ver, entries=out)
 
-
 def build_arc(parsed, base=0x8000):
     entries = parsed['entries']
-    # 条目表 80B/条；条目多了会顶到数据区起点，按 32KB 整块往后推（官方也有 0x10000 的）
+
     need = 0x0C + ENTRY_LEN * len(entries)
     if base < need:
         base = ((need + 0x7FFF) // 0x8000) * 0x8000
@@ -149,20 +133,16 @@ def build_arc(parsed, base=0x8000):
         raise ValueError('条目太多放不下表')
     return head + bytes(table) + b'\0' * gap + bytes(body_bytes)
 
-
 def bad_flags(parsed):
     return [e for e in parsed['entries'] if e['zlib'] != e['flag_comp']]
 
-
 def kind_of(e):
     return EXT.get(e['body'][:4], '')
-
 
 def kind_label(e):
     b = e['body'][:4]
     return {b'TEX\x00': 'TEX', b'MOD\x00': 'MOD', b'MRL\x00': 'MRL',
             b'CTC\x00': 'CTC', b'XFS\x00': 'XFS'}.get(b, b[:3].decode('ascii', 'replace'))
-
 
 def human(n):
     for unit in ('B', 'KB', 'MB', 'GB'):
@@ -170,15 +150,10 @@ def human(n):
             return ('%d %s' % (n, unit)) if unit == 'B' else ('%.1f %s' % (n, unit))
         n /= 1024.0
 
-
-# ---------------------------------------------------------------- 条目增删改
 def arc_hash_for(body):
-    """新条目的 hash：按 magic 取官方常量，认不出的就给 0。"""
     return ARC_HASH_BY_MAGIC.get(bytes(body[:4]), 0)
 
-
 def clean_entry_name(name):
-    """条目名规整： 分隔、去掉扩展名、≤63 字节（表里 name 字段 64 字节）。"""
     s = (name or '').strip().replace('/', '\\')
     for ext in ('.tex', '.mod', '.mrl', '.ctc', '.xfs', '.ccl', '.adr', '.ems',
                 '.sbc', '.arc'):
@@ -193,17 +168,13 @@ def clean_entry_name(name):
         raise ValueError('条目名最长 %d 字节（现在 %d）' % (NAME_LEN - 1, n))
     return s
 
-
 def make_entry(name, body):
-    """按现有条目的字段结构造一条新条目（默认 zlib 压缩、压缩位一致）。"""
     body = bytes(body)
     raw = zlib.compress(body, 9)
     return dict(index=-1, name=name, hash=arc_hash_for(body), csz=len(raw),
                 flag=0x40000000 | len(body), ofs=0, raw=raw, body=body,
                 zlib=True, flag_comp=True)
 
-
-# ---------------------------------------------------------------- GUI
 def run_gui(initial=None):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -212,7 +183,7 @@ def run_gui(initial=None):
     sys.path.insert(0, HERE)
     try:
         import MrlEditor as ME
-    except Exception as exc:                                # noqa: BLE001
+    except Exception as exc:
         raise SystemExit('需要同目录的 MrlEditor.py：%s' % exc)
 
     cfg = load_settings()
@@ -245,7 +216,6 @@ def run_gui(initial=None):
     root.configure(background=pal['bg'])
 
     def _dark_title(win, dark=True):
-        """Windows 10/11 深色标题栏；失败就当没有。"""
         try:
             import ctypes
             win.update_idletasks()
@@ -265,7 +235,6 @@ def run_gui(initial=None):
 
     fam = 'Microsoft YaHei UI'
 
-    # ---------------- 标题栏 ----------------
     head = tk.Frame(root, height=54, highlightthickness=0)
     head.pack(fill='x')
     head.pack_propagate(False)
@@ -297,7 +266,7 @@ def run_gui(initial=None):
 
     left = ttk.Labelframe(body, text=' arc 内容 ', padding=(6, 4))
     right = ttk.Frame(body)
-    # 树放右边：先加右边的容器（页签），再把树加到最后
+
     body.add(right, weight=5)
     body.add(left, weight=3)
 
@@ -341,9 +310,6 @@ def run_gui(initial=None):
     nb.add(tab_mat, text='材质编辑')
 
     tab_anim = ttk.Frame(nb, padding=8)
-
-
-
 
     rowA = ttk.Frame(tab_anim)
     rowA.pack(anchor='w', fill='x')
@@ -437,8 +403,6 @@ def run_gui(initial=None):
             say('已写回内存（未保存到磁盘：arc 还没存过）', pal['warn'])
         do_refresh(state.get('path'), None, None) if 'do_refresh' in dir() else None
 
-
-
     anim_host = ttk.Frame(tab_anim)
     anim_host.pack(fill='both', expand=True, pady=(6, 0))
 
@@ -468,9 +432,7 @@ def run_gui(initial=None):
                     parts.append('材质%d：有动画' % _i)
         anim_sum.config(text=' ｜ '.join(parts))
 
-
     def _anim_apply_to_entry():
-        """把时间轴里的动画写回 arc 条目（内存），并标记材质页需要重载。"""
         e = state.get('anim_entry')
         f = state.get('anim_mrl')
         if not e or not f:
@@ -533,10 +495,7 @@ def run_gui(initial=None):
 
     anim_cb.bind('<<ComboboxSelected>>', _anim_mount)
 
-
-
     nb.add(tab_anim, text='材质动画')
-
 
     ops = ttk.Frame(tab_info)
     ops.pack(side='bottom', fill='x', pady=(10, 0))
@@ -550,7 +509,6 @@ def run_gui(initial=None):
 
     prog = ttk.Progressbar(root, mode='indeterminate')
 
-    # ---------------- 主题应用 ----------------
     def apply_theme(key, *_a):
         nonlocal pal
         cfg['theme'] = key
@@ -562,7 +520,7 @@ def run_gui(initial=None):
         except Exception:
             pass
         save_settings(cfg)
-        # ttk 主题底座
+
         for th in (pal['ttk_theme'], 'clam'):
             try:
                 style.theme_use(th)
@@ -658,7 +616,7 @@ def run_gui(initial=None):
                   indicatorcolor=[('selected', pal['accent']),
                                   ('!selected', pal['field'])])
         style.configure('TSeparator', background=pal['border'])
-        # tk 原生控件
+
         root.configure(background=pal['bg'])
         head.configure(background=pal['head'])
         head_lbl.configure(background=pal['head'], foreground=pal['head_fg'])
@@ -694,7 +652,6 @@ def run_gui(initial=None):
             yield from _all(c)
 
     def _recolor(w, pal):
-        """把内嵌 MrlEditor 里的 tk 控件染成当前主题（ttk 控件已经走全局样式）。"""
         cls = w.winfo_class()
         try:
             if cls in ('Frame', 'Label', 'Checkbutton', 'Radiobutton'):
@@ -745,7 +702,6 @@ def run_gui(initial=None):
     def say(msg, color=None):
         st_file.config(text=msg, foreground=color or pal['dim'])
 
-    # ---------------- 选择/详情 ----------------
     def _sel():
         s = tree.selection()
         if not s or not state['arc']:
@@ -755,7 +711,6 @@ def run_gui(initial=None):
     _tex_prev_holder = [None]
 
     def _tex_preview_show(e):
-        """选中 .tex 时在详情里挂一张预览图（纯 Python 解码，不需要 numpy）。"""
         try:
             import texview
         except Exception as exc:
@@ -791,9 +746,7 @@ def run_gui(initial=None):
         det.insert('end', "  预览 %s（已缩放到 ≤420）\n" % info, 'v')
         det.configure(state='disabled')
 
-
     def open_tex_viewer(ent):
-        """打开贴图查看器；替换后把新字节写回 arc 条目（内存，之后原地保存）。"""
         try:
             import TexViewer as TV
         except Exception as exc:
@@ -835,13 +788,12 @@ def run_gui(initial=None):
                            'warn')
         det.configure(state='disabled')
 
-
         try:
             _tex_preview_show(e)
         except Exception:
             import traceback
             traceback.print_exc()
-    # ---------------- 树 ----------------
+
     def refresh(path=None, data=None, select_name=None):
         tree.delete(*tree.get_children())
         if path:
@@ -861,7 +813,7 @@ def run_gui(initial=None):
             except Exception:
                 state['anim_entry'] = None
                 state['anim_mrl'] = None
-            # 把 arc 里 .mod 的材质名登记进名字缓存（材质编辑器据此显示名字）
+
             try:
                 for _e in state['arc']['entries']:
                     if _e['body'][:4] == b'MOD\x00':
@@ -925,7 +877,6 @@ def run_gui(initial=None):
 
     filt.trace_add('write', lambda *a: refresh())
 
-    # ---------------- 操作 ----------------
     def do_open():
         p = filedialog.askopenfilename(title='打开 .arc',
                                        filetypes=[('MT Framework arc', '*.arc'),
@@ -966,8 +917,7 @@ def run_gui(initial=None):
         if not p:
             return
         data = open(p, 'rb').read()
-        # ★ 材质页的 MrlEditor 不知道时间轴改过动画：回读时把当前条目里的动画并回来，
-        #   否则「应用动画 → 回读 mrl」会把动画覆盖掉。
+
         try:
             if e.get('body'):
                 data = _merge_anim_into(data, e['body'])
@@ -985,7 +935,6 @@ def run_gui(initial=None):
                                       parent=root)
 
     def _hook_tex_into_mrl(a, name):
-        """新贴图顺手加进 arc 里那条 mrl 的贴图表，材质槽号就能直接选到。"""
         mrl_e = next((x for x in a['entries'] if x['body'][:4] == b'MRL\x00'), None)
         if mrl_e is None:
             return None
@@ -999,12 +948,11 @@ def run_gui(initial=None):
             mrl_e['flag'] = 0x40000000 | len(new)
             state['dirty'] = True
             return idx
-        except Exception as exc:                        # noqa: BLE001
+        except Exception as exc:
             say('贴图已加进 arc，但写 mrl 贴图表失败：%s' % exc, pal['warn'])
             return None
 
     def _add_files(paths, names=None):
-        """把一批文件加进 arc；names 为空时逐个弹框问条目名。返回 (已加, 已挂 mrl)。"""
         a = state['arc']
         cur = _sel()
         ddir = cur['name'].rsplit('\\', 1)[0] if (cur and '\\' in cur['name']) else ''
@@ -1012,7 +960,7 @@ def run_gui(initial=None):
         for _i, p in enumerate(paths):
             try:
                 data = open(p, 'rb').read()
-            except Exception as exc:                    # noqa: BLE001
+            except Exception as exc:
                 messagebox.showerror('加入文件', str(exc))
                 continue
             stem = os.path.splitext(os.path.basename(p))[0]
@@ -1159,7 +1107,6 @@ def run_gui(initial=None):
             walk(top)
 
     def _set_wide(on):
-        """树一直在右边；材质页/材质动画页把树调窄，让编辑区更大。"""
         try:
             if not left.winfo_manager():
                 body.add(left, weight=3)
@@ -1224,7 +1171,7 @@ def run_gui(initial=None):
         state['mat_entry_obj'] = e
         state['mat_body_hash'] = hash(bytes(e['body']))
         state['anim_dirty_entry'] = False
-        # 同一目录下的 .mod 材质名登记一下，材质列表就能显示真名
+
         try:
             _dir = os.path.dirname(e['name'])
             for _x in state['arc']['entries']:
@@ -1255,7 +1202,7 @@ def run_gui(initial=None):
                 return None
             ME.set_tex_provider(_tex_provider)
         ME.run_gui(tmp, parent=tab_mat)
-        # MrlEditor 会自己 theme_use('clam') 并把 TLabel/TFrame 配成浅色 —— 这里抢回来
+
         apply_theme(cfg['theme'])
         _recolor(tab_mat, pal)
         for _ms in (150, 400, 900):
@@ -1267,7 +1214,6 @@ def run_gui(initial=None):
         say('已打开 %s.mrl（改完点「回读 mrl 到 arc」）' % e['name'], pal['accent2'])
 
     def _merge_anim_into(data, src_body):
-        """把 arc 条目里的动画块合并进材质页回读的数据（材质页不编辑动画）。"""
         try:
             src = ME.MrlFile(data=src_body)
             dst = ME.MrlFile(data=data)
@@ -1314,7 +1260,7 @@ def run_gui(initial=None):
             if getattr(ME, 'ACTIVE_FILE', None) is not None:
                 _af = ME.ACTIVE_FILE
                 try:
-                    data = _af.patch_bytes()      # 带上改过的 float 参数
+                    data = _af.patch_bytes()
                 except Exception:
                     data = bytes(_af.raw)
         except Exception:
@@ -1324,7 +1270,7 @@ def run_gui(initial=None):
         else:
             try:
                 with open(state['mat_tmp'], 'wb') as _fh:
-                    _fh.write(data)          # 让切页重载也能看到最新内容
+                    _fh.write(data)
             except Exception:
                 pass
         e['body'], e['zlib'], e['flag_comp'] = data, True, True
@@ -1333,7 +1279,6 @@ def run_gui(initial=None):
         refresh(select_name=name)
         say('已回读 mrl 到 arc（%s，未保存）' % human(len(data)), pal['warn'])
 
-    # ---------------- 设置窗口 ----------------
     def open_settings():
         win = tk.Toplevel(root)
         win.title('设置')
@@ -1375,7 +1320,6 @@ def run_gui(initial=None):
         fs = ttk.Spinbox(frm, from_=8, to=12, textvariable=fs_var, width=5)
         fs.grid(row=2, column=1, sticky='w')
 
-        # ---- 备份策略 ----
         ttk.Label(frm, text='保存时备份').grid(row=3, column=0, sticky='w', pady=4)
         _BK_LABELS = {'single': '单个 .bak（覆盖，推荐）',
                       'none': '不备份',
@@ -1436,7 +1380,6 @@ def run_gui(initial=None):
 
     root.protocol('WM_DELETE_WINDOW', _on_close)
 
-    # ---------------- 悬停高亮 ----------------
     def _hover(ev):
         if not cfg.get('animations'):
             return
@@ -1463,7 +1406,6 @@ def run_gui(initial=None):
     tree.bind('<Motion>', _hover)
     tree.bind('<Leave>', lambda ev: _hover(type('E', (), {'y': -1})()))
 
-    # ---------------- 工具栏 ----------------
     mkbtn(bar, '打开 arc', do_open)
     ttk.Separator(bar, orient='vertical').pack(side='left', fill='y', padx=8)
     mkbtn(bar, '提取', do_extract)
@@ -1601,7 +1543,6 @@ def run_gui(initial=None):
                         return
             root.after(500, _auto)
 
-    # 启动淡入
     if cfg.get('animations'):
         try:
             target = max(0.65, min(1.0, float(cfg.get('opacity', 100)) / 100.0))
@@ -1618,7 +1559,6 @@ def run_gui(initial=None):
 
     root.mainloop()
     return 0
-
 
 if __name__ == '__main__':
     run_gui(sys.argv[1] if len(sys.argv) > 1 else None)

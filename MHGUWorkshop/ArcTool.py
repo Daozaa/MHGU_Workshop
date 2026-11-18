@@ -1,18 +1,3 @@
-# -*- coding: utf-8 -*-
-"""MHGU arc 工具箱（替代 Karameru 的替换/提取，且压缩位写法正确）
-
-解决的问题：Karameru 重打包时会把条目的 flag 写成"解压后大小"，丢掉 0x40000000 压缩位。
-数据其实是 zlib 压缩的 → 游戏按未压缩读 → 贴图/mrl/mod 全废 → 模型不显示。
-
-功能：
-  * 打开 .arc，列出条目（名称 / 大小 / 是否压缩）
-  * 提取选中条目到本地文件
-  * 用本地文件替换选中条目（自动 zlib 压缩 + 正确 flag）
-  * 体检 / 一键修复压缩位（只改 flag，不动数据）
-  * 另存为 / 原地保存（自动备份）
-
-用法：py -3 ArcTool.py [某个.arc]
-"""
 import os
 import shutil
 import struct
@@ -23,7 +8,6 @@ import zlib
 MAGIC = b'ARC\x00'
 NAME_LEN = 64
 ENTRY_LEN = 80
-
 
 def parse_arc(data):
     if data[:4] != MAGIC:
@@ -43,7 +27,7 @@ def parse_arc(data):
             except Exception:
                 body, comp = raw, False
         else:
-            # flag 说未压缩，但内容可能是 zlib（Karameru 的毛病）——嗅探一下
+
             try:
                 body = zlib.decompress(raw)
                 comp = True
@@ -54,7 +38,6 @@ def parse_arc(data):
                         flag_says_compressed=bool(flag & 0x40000000)))
     return dict(ver=ver, entries=out)
 
-
 def build_arc(parsed, base=None):
     entries = parsed['entries']
     if base is None:
@@ -64,7 +47,7 @@ def build_arc(parsed, base=None):
     for e in entries:
         raw = e['raw']
         if e['zlib']:
-            # 保证 raw 与 body 一致
+
             if zlib.decompress(raw) != e['body']:
                 raw = zlib.compress(e['body'], 9)
         else:
@@ -83,14 +66,12 @@ def build_arc(parsed, base=None):
         raise ValueError('条目太多，表放不下')
     return head + bytes(table) + b'\0' * gap + bytes(body_bytes)
 
-
 def health(parsed):
     bad = []
     for e in parsed['entries']:
         if e['zlib'] != e['flag_says_compressed']:
             bad.append(e)
     return bad
-
 
 def fix_flags(parsed):
     n = 0
@@ -100,8 +81,6 @@ def fix_flags(parsed):
             n += 1
     return n
 
-
-# ---------------------------------------------------------------- GUI
 def run_gui(initial=None):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
@@ -256,7 +235,6 @@ def run_gui(initial=None):
         refresh()
     root.mainloop()
     return 0
-
 
 if __name__ == '__main__':
     run_gui(sys.argv[1] if len(sys.argv) > 1 else None)

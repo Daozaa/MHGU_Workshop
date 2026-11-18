@@ -1,15 +1,3 @@
-# -*- coding: utf-8 -*-
-"""材质动画时间轴（内嵌面板版）
-
-作为 ttk.Frame 直接放进工坊「动画」页；也可以被 Toplevel 包一层单独开窗。
-
-能力：
-  * 轨道列表 + 时间轴（关键帧可拖、双击加、右键删、播放头、播放）
-  * 选中关键帧后改数值 / 取色
-  * 「＋ 属性…」：从游戏里抓到的真实动画属性里挑一条加上（不用先套预设）
-  * UV 编辑器：导入底图 + UV 图，拖紫框改 U/V 并自动 K 帧，滚轮改缩放
-  * 保存：写回材质（on_apply）与落盘（on_save）
-"""
 import base64
 import json
 import os
@@ -23,9 +11,8 @@ MFX = None
 CATALOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "anim_tracks.json")
 _CATALOG = None
-#: 「复制动画 / 粘贴动画」的剪贴板（跨材质切换保留；只存字节）
-_ANIM_CLIP = {}
 
+_ANIM_CLIP = {}
 
 def catalog():
     global _CATALOG
@@ -37,10 +24,7 @@ def catalog():
             _CATALOG = []
     return _CATALOG
 
-
-
 def cn_of(label):
-    """把 CBMaterial.fUVTransform 这种名字翻成中文。"""
     short = label.split(".")[-1]
     for it in catalog():
         if it.get("label", "").split(".")[-1] == short and it.get("cn"):
@@ -56,7 +40,7 @@ def _label_of(tr):
         except Exception:
             raw = None
     if raw is None:
-        # 拿 var 去目录里反查（MFX 缺失也能显示中文）
+
         for it in catalog():
             if it.get("var") == tr.get("var"):
                 raw = it["label"]
@@ -65,7 +49,6 @@ def _label_of(tr):
         raw = "cb:%08X.f%d" % (tr["cb"], (tr["var"] >> 12) & 0xFF)
     cn = cn_of(raw)
     return ("%s  (%s)" % (cn, raw.split(".")[-1])) if cn else raw
-
 
 class TimelinePanel(ttk.Frame):
     ROW_H = 24
@@ -107,7 +90,6 @@ class TimelinePanel(ttk.Frame):
         self.load()
         self._build()
 
-    # ---------------- 数据 ----------------
     def load(self):
         m = self.f.materials[self.mi]
         self.entries = []
@@ -126,7 +108,6 @@ class TimelinePanel(ttk.Frame):
                 self.rows.append((ei, ti, _label_of(tr)))
         self.max_frame = max([en.get("frames", 0) for en in self.entries] + [90])
 
-    # ---------------- UI ----------------
     def _build(self):
         bar1 = ttk.Frame(self)
         bar1.pack(fill="x")
@@ -181,7 +162,6 @@ class TimelinePanel(ttk.Frame):
         ttk.Checkbutton(bar2, text="拖动即 K 帧", variable=self.autok_var
                         ).pack(side="left", padx=6)
 
-        # ---- 上下可拖：上 = UV 编辑器，下 = 时间轴 ----
         self.vsplit = ttk.PanedWindow(self, orient="vertical")
         self.vsplit.pack(fill="both", expand=True, pady=(6, 0))
 
@@ -192,7 +172,6 @@ class TimelinePanel(ttk.Frame):
         uvbox.bind("<Configure>", self._on_uvbox_resize)
         self.vsplit.add(bottom, weight=3)
 
-        # UV 区：整体居中
         uvcenter = ttk.Frame(uvbox)
         uvcenter.pack(expand=True)
         left = ttk.Frame(uvcenter)
@@ -240,7 +219,6 @@ class TimelinePanel(ttk.Frame):
         self.uv_info = ttk.Label(side, text="", foreground="#888")
         self.uv_info.pack(anchor="w", pady=(4, 0))
 
-        # ---- 下：轨道 + 时间轴 ----
         left2 = ttk.Frame(bottom, width=210)
         left2.pack(side="left", fill="y")
         left2.pack_propagate(False)
@@ -327,7 +305,6 @@ class TimelinePanel(ttk.Frame):
             pass
         self.redraw()
 
-    # ---------------- 轨道 ----------------
     def _selected_row(self):
         sel = self.track_lb.curselection()
         if sel and sel[0] < len(self.rows):
@@ -424,7 +401,6 @@ class TimelinePanel(ttk.Frame):
         messagebox.showinfo("存为预设", "%s「%s」，共 %d 条"
                             % ("覆盖" if rep else "新增", nm.strip(), total))
 
-    # ---------------- 复制 / 粘贴动画（2026-11-14） ----------------
     def copy_anim(self):
         try:
             self.apply(silent=True)
@@ -447,7 +423,7 @@ class TimelinePanel(ttk.Frame):
             return
         try:
             self.f.add_animation_block(blk, [self.mi])
-        except Exception as exc:                        # noqa: BLE001
+        except Exception as exc:
             messagebox.showerror("粘贴动画", str(exc))
             return
         self.load()
@@ -463,7 +439,6 @@ class TimelinePanel(ttk.Frame):
         messagebox.showinfo("粘贴动画", "已把材质 %s 的动画贴到材质 %d（%d 字节）"
                             % (_ANIM_CLIP.get("mi", "?"), self.mi, len(blk)))
 
-    # ---------------- 主题 / 自适应 ----------------
     def apply_palette(self, pal):
         self.pal = pal or {}
         bg = self.pal.get("bg", "#1f1f24")
@@ -480,7 +455,6 @@ class TimelinePanel(ttk.Frame):
             pass
 
     def reset_uv(self):
-        """把当前帧的 U/V 归零、缩放回 1。"""
         ur = self._ensure_uv_track()
         if ur is None:
             return
@@ -516,7 +490,6 @@ class TimelinePanel(ttk.Frame):
         self.redraw()
 
     def fit_view(self, redraw=True):
-        """让整段帧范围刚好放进画布。"""
         w = max(self.canvas.winfo_width(), 200)
         span = max(1, self.max_frame)
         self.zoom = max(0.05, (w - self.MARGIN_L - 30) / span)
@@ -525,12 +498,11 @@ class TimelinePanel(ttk.Frame):
             self.redraw()
 
     def _on_wheel(self, ev):
-        if ev.state & 0x0004:          # Ctrl
+        if ev.state & 0x0004:
             self.zoom_at(ev.delta)
         else:
             self.canvas.xview_scroll(-1 if ev.delta > 0 else 1, "units")
 
-    # ---------------- 绘制 ----------------
     def redraw(self):
         c = self.canvas
         c.delete("all")
@@ -540,7 +512,6 @@ class TimelinePanel(ttk.Frame):
         total_w = self.MARGIN_L + span * self.zoom + 40
         c.configure(scrollregion=(0, 0, max(total_w, W), H))
 
-        # 标尺：主刻度（带数字）+ 次刻度
         major = 10
         while major * self.zoom < 46:
             major *= 5
@@ -556,7 +527,6 @@ class TimelinePanel(ttk.Frame):
                 c.create_text(x, 6, text=str(fr), fill="#9aa")
         c.create_line(0, 18, max(total_w, W), 18, fill="#40404a")
 
-        # 轨道行
         for i, (ei, ti, label) in enumerate(self.rows):
             y = self.MARGIN_T + i * self.ROW_H + self.ROW_H // 2
             if i % 2 == 0:
@@ -573,7 +543,6 @@ class TimelinePanel(ttk.Frame):
                                  fill="#e0533d" if sel else "#8b5cf6",
                                  outline="#ffffff" if sel else "#1a1a1f")
 
-        # 播放头
         px = self.MARGIN_L + self.playhead * self.zoom
         c.create_line(px, 0, px, H, fill="#f5c542", width=2)
         c.create_text(px + 6, H - 10, text="帧 %d" % self.playhead, fill="#f5c542")
@@ -581,9 +550,7 @@ class TimelinePanel(ttk.Frame):
         if self.uv_var.get():
             self.draw_uv()
 
-    # ---------------- UV 编辑器 ----------------
     def _scale_block(self, rgba, sw, sh, tw, th):
-        """源驱动最近邻缩放（按源像素整块铺，比逐目标像素快很多）。"""
         tw, th = max(1, int(tw)), max(1, int(th))
         out = bytearray(tw * th * 4)
         for sy in range(sh):
@@ -605,7 +572,6 @@ class TimelinePanel(ttk.Frame):
         return bytes(out)
 
     def _resample(self, rgba, w, h, tw, th):
-        """最近邻缩放。"""
         if (w, h) == (tw, th):
             return rgba
         out = bytearray(tw * th * 4)
@@ -625,7 +591,6 @@ class TimelinePanel(ttk.Frame):
         return tk.PhotoImage(master=self, data=base64.b64encode(png).decode("ascii"))
 
     def _photo_with_alpha(self, rgba, w, h, alpha):
-        """把 alpha 通道按比例压一遍（UV 图透明度用）。"""
         if alpha >= 0.999:
             return self._photo_from_rgba(rgba, w, h)
         buf = bytearray(rgba)
@@ -657,7 +622,7 @@ class TimelinePanel(ttk.Frame):
     def _uv_canvas_size(self):
         try:
             box = self._uvbox
-            w = box.winfo_width() - 250      # 右边说明栏
+            w = box.winfo_width() - 250
             h = box.winfo_height() - 56
             if w < 60 or h < 60:
                 return getattr(self, "uv_size", 320)
@@ -679,7 +644,6 @@ class TimelinePanel(ttk.Frame):
         self.redraw_uv_fast()
         self._resizing = False
 
-    # ---------- 图片导入 ----------
     def _set_base(self, path):
         self.config(cursor="watch")
         self.update_idletasks()
@@ -744,10 +708,7 @@ class TimelinePanel(ttk.Frame):
         self._uv_photo_cache = {}
         self.redraw_uv_fast()
 
-    # ---------- 当前 UV 值 ----------
-
     def _uv_display(self):
-        """显示用数值：有"待定值"就先用待定值。"""
         vals = self._uv_values()
         if self.uv_pending is not None:
             pu, pv, psu, psv = self.uv_pending
@@ -776,7 +737,6 @@ class TimelinePanel(ttk.Frame):
                                  foreground="#888")
 
     def k_frame(self):
-        """把当前显示值写成第 playhead 帧的关键帧。"""
         ur = self._ensure_uv_track()
         if ur is None:
             return
@@ -820,12 +780,10 @@ class TimelinePanel(ttk.Frame):
         sv = float(vals[3]) if len(vals) > 3 else 1.0
         return (ei, ti, ki, u, v, su, sv)
 
-    # ---------- 底图瓦片（只在“尺寸/缩放/换图”时重建）----------
     MAX_BUILD = 768
     MAX_FINAL = 2048
 
     def _make_tile(self, tw, th):
-        """生成瓦片：先压到 MAX_FINAL 以内，超过 MAX_BUILD 用 zoom 放大（C 实现）。"""
         w, h, rgba = self.base_src
         tw = max(4, int(tw))
         th = max(4, int(th))
@@ -875,7 +833,6 @@ class TimelinePanel(ttk.Frame):
         self._layer_order()
 
     def _layer_order(self):
-        """顺序：网格 < 底图 < UV 图 < 文字。"""
         cv = self.uv_canvas
         try:
             cv.tag_lower("grid")
@@ -886,14 +843,13 @@ class TimelinePanel(ttk.Frame):
         except Exception:
             pass
 
-    # ---------- 绘制 ----------
     def draw_uv(self):
         self.redraw_uv_fast()
 
     def redraw_uv_fast(self):
         cv = self.uv_canvas
         size = self.uv_size
-        # 背景网格（只在尺寸变化时重建）
+
         if getattr(self, "_grid_size", None) != size:
             cv.delete("grid")
             for i in range(0, size, 32):
@@ -911,7 +867,6 @@ class TimelinePanel(ttk.Frame):
         else:
             cv.delete("hint")
 
-        # UV 图 + 透明度
         vals = self._uv_display()
         if getattr(self, "uv_src", None):
             key = round(getattr(self, "uv_alpha", 1.0), 2)
@@ -935,7 +890,6 @@ class TimelinePanel(ttk.Frame):
 
         self._place_tiles()
 
-        # 底部数值（只更新文字，不重建）
         if vals:
             text = ("U%+.3f V%+.3f  缩放 %.3f,%.3f  %s%s"
                     % (vals[3], vals[4], vals[5], vals[6],
@@ -958,7 +912,6 @@ class TimelinePanel(ttk.Frame):
         self._layer_order()
 
     def _move_tiles_by(self, ddx, ddy):
-        """按像素平移底图瓦片；越界的瓦片按一个周期回卷（图案是无缝重复的）。"""
         if not self.base_items or not ddx and not ddy:
             return
         cv = self.uv_canvas
@@ -986,7 +939,7 @@ class TimelinePanel(ttk.Frame):
         v = vals[4] if vals else 0.0
         size = self.uv_size
         tw, th = self._tile_size
-        # 偏移要按瓦片自身的周期取模，否则缩放后跨过 0 会跳一格
+
         dx = (u * size) % tw
         dy = (v * size) % th
         n = 0
@@ -1000,7 +953,6 @@ class TimelinePanel(ttk.Frame):
                 n += 1
 
     def _rebuild_soon(self):
-        """滚轮连点时只重建一次瓦片（防抖）。"""
         job = getattr(self, "_rebuild_job", None)
         if job:
             try:
@@ -1016,7 +968,6 @@ class TimelinePanel(ttk.Frame):
         self.redraw_uv_fast()
 
     def _refresh_uv_text(self):
-        """不重建任何 item，只改文字。"""
         vals = self._uv_values()
         if not vals or not getattr(self, "_label_item", None):
             return
@@ -1028,7 +979,6 @@ class TimelinePanel(ttk.Frame):
             fill="#fff")
 
     def _sync_entries_silently(self, u, v):
-        """把 U/V 同步到下面的数值框（不 pack/forget，避免闪烁）。"""
         if not self.sel:
             return
         try:
@@ -1043,7 +993,6 @@ class TimelinePanel(ttk.Frame):
         self.uvd = None
         self._drag_uv = None
 
-    # ---------- 拖动 ----------
     def uv_down(self, ev):
         ur = self._ensure_uv_track()
         if ur is None:
@@ -1064,7 +1013,7 @@ class TimelinePanel(ttk.Frame):
         x0, y0, uu, vv = self.uvd
         dx = ev.x - x0
         dy = ev.y - y0
-        if getattr(ev, "state", 0) & 0x0001:      # Shift 锁直线
+        if getattr(ev, "state", 0) & 0x0001:
             if abs(dx) >= abs(dy):
                 dy = 0
             else:
@@ -1081,7 +1030,7 @@ class TimelinePanel(ttk.Frame):
         if ki is None and self.autok_var.get():
             ki = self._ensure_key(ei, ti)
         if ki is None:
-            # 没有关键帧：先存待定值，点「K 帧」才写入
+
             base = self.uv_pending or (su or 1.0, sv or 1.0)
             self.uv_pending = (round(u, 4), round(v, 4),
                                float(base[0]), float(base[1]))
@@ -1101,7 +1050,6 @@ class TimelinePanel(ttk.Frame):
         self._update_uv_now()
 
     def uv_wheel(self, delta):
-        """滚轮改 UV 缩放（su/sv）；没关键帧时改待定值。"""
         ur = self._ensure_uv_track()
         if ur is None:
             return
@@ -1199,7 +1147,6 @@ class TimelinePanel(ttk.Frame):
         finally:
             m.grab_release()
 
-    # ---------------- 播放头 ----------------
     def set_playhead(self, fr):
         self.playhead = max(0, min(self.max_frame, int(fr)))
         try:
@@ -1240,7 +1187,6 @@ class TimelinePanel(ttk.Frame):
         return cand["var"] if cand else None
 
     def _uv_row(self):
-        """找 UV 轨道：先看名字，再看 var（避免 MFX 缺失时认不出来而重复加轨道）。"""
         var = self._uv_var()
         for i, (ei, ti, label) in enumerate(self.rows):
             if "UVTransform" in label:
@@ -1259,7 +1205,7 @@ class TimelinePanel(ttk.Frame):
         cand = next((x for x in catalog() if x["label"].endswith("fUVTransform")), None)
         if not cand:
             return None
-        # 已经有同 var 的轨道（只是名字认不出来）就不再重复加
+
         for ei, en in enumerate(self.entries):
             for ti, tr in enumerate(en["tracks"]):
                 if tr.get("var") == cand["var"]:
@@ -1292,7 +1238,6 @@ class TimelinePanel(ttk.Frame):
         tr["keys"].sort(key=lambda k: k[0])
         return self._key_at(ei, ti, frame)
 
-    # ---------------- UV ----------------
     def _pick_at(self, x, y):
         row = int((y - self.MARGIN_T) // self.ROW_H)
         if not (0 <= row < len(self.rows)):
@@ -1329,7 +1274,7 @@ class TimelinePanel(ttk.Frame):
         tr = self.entries[ei]["tracks"][ti]
         nf = int(round(f0 + (ev.x - x0) / max(self.zoom, 1e-6)))
         nf = max(0, min(self.max_frame, nf))
-        # 目标帧已被别的关键帧占用 → 停在前一个位置，避免重复帧
+
         for j, k in enumerate(tr["keys"]):
             if j != ki and int(k[0]) == nf:
                 return
@@ -1388,7 +1333,6 @@ class TimelinePanel(ttk.Frame):
         self.zoom = max(0.5, min(40, self.zoom * (1.15 if delta > 0 else 1 / 1.15)))
         self.redraw()
 
-    # ---------------- 数值编辑 ----------------
     def update_editor(self):
         for wgt in self.entries_w:
             wgt.pack_forget()
@@ -1471,14 +1415,14 @@ class TimelinePanel(ttk.Frame):
         frame = min(self.max_frame, self.playhead)
         exist = self._key_at(ei, ti, frame)
         if exist is not None:
-            # 这一帧已经有钥匙了：不重复插，直接选中
+
             self.sel = (row, exist)
             self.track_lb.selection_clear(0, "end")
             self.track_lb.selection_set(row)
             self.update_editor()
             self.redraw()
             return
-        vals = self._values_at(tr, frame)          # 按当前帧插值取值
+        vals = self._values_at(tr, frame)
         rowvals = [int(frame)] + [float(v) for v in vals]
         while len(rowvals) < arity:
             rowvals.append(0.0)
@@ -1507,7 +1451,6 @@ class TimelinePanel(ttk.Frame):
         self.redraw()
 
     def convert_uv2(self):
-        """把 UV变换1（kind 0x06，游戏里常只取首尾）转成 UV变换2（0x16，官方流动都用它）。"""
         n = 0
         for en in self.entries:
             for tr in en["tracks"]:
@@ -1523,7 +1466,6 @@ class TimelinePanel(ttk.Frame):
         messagebox.showinfo("时间轴", "已转换 %d 条 UV 轨道为 UV2（平滑）" % n)
 
     def stretch_to_total(self):
-        """把每条轨道的关键帧按比例铺满当前总帧数（不会增加帧数，只改间距）。"""
         try:
             total = max(1, int(float(self.frames_var.get())))
         except Exception:
@@ -1545,9 +1487,8 @@ class TimelinePanel(ttk.Frame):
         messagebox.showinfo("时间轴", "关键帧已铺满到 %d 帧" % total)
 
     def smooth_tracks(self):
-        """逐帧重采样：即使引擎按离散关键帧播放，也会变成连续运动。"""
         total = self.max_frame
-        step = max(1, (total + 1999) // 2000)     # 最多 2000 个关键帧
+        step = max(1, (total + 1999) // 2000)
         n = 0
         for en in self.entries:
             en["frames"] = total
@@ -1580,7 +1521,7 @@ class TimelinePanel(ttk.Frame):
             return
         old_max = max(1, int(self.max_frame))
         if new_max != old_max:
-            # 改总帧数 = 按比例拉伸/压缩全部关键帧，避免"动画在旧帧数就结束"
+
             factor = new_max / float(old_max)
             for en in self.entries:
                 for tr in en["tracks"]:
@@ -1604,7 +1545,6 @@ class TimelinePanel(ttk.Frame):
         self.update_editor()
         self.redraw()
 
-    # ---------------- 保存 ----------------
     def apply(self, silent=False):
         self.apply_frames()
         blk = ME.serialize_anim_block(self.entries)
@@ -1630,9 +1570,7 @@ class TimelinePanel(ttk.Frame):
             except Exception as exc:
                 messagebox.showerror("保存", str(exc))
 
-
 class TimelineWindow(object):
-    """兼容旧接口：单独开一个窗（内部还是 TimelinePanel）。"""
 
     def __init__(self, master, mrlfile, mat_index, on_apply=None,
                  tex_provider=None, title_extra="", on_save=None):
@@ -1643,7 +1581,6 @@ class TimelineWindow(object):
                                    on_save=on_save, tex_provider=tex_provider,
                                    on_apply=on_apply)
         self.panel.pack(fill="both", expand=True, padx=6, pady=6)
-
 
 def open_timeline(master, mrlfile, mat_index, on_apply=None, tex_provider=None,
                   on_save=None):
