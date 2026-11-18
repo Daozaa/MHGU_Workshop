@@ -1,0 +1,447 @@
+[
+ {
+  "label": "$Globals.fAlbedoBlendColor",
+  "cb": 2066489709,
+  "var": 1530940417,
+  "kind": 17,
+  "keys": 2,
+  "frames": 15,
+  "values": [
+   1.0,
+   1.0,
+   1.0,
+   0.0
+  ],
+  "src": "enemy\\em063_05.arc mat1",
+  "cn": "反照率混合色",
+  "kind_cn": "颜色"
+ },
+ {
+  "label": "$Globals.fAlbedoColor",
+  "cb": 2066489709,
+  "var": 1530927105,
+  "kind": 17,
+  "keys": 5,
+  "frames": 300,
+  "values": [
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "src": "weapon\\w00\\145.arc mat1",
+  "cn": "反照率染色",
+  "kind_cn": "颜色"
+ },
+ {
+  "label": "$Globals.fAlbedoColor",
+  "cb": 2066489709,
+  "var": 1530927105,
+  "kind": 33,
+  "keys": 3,
+  "frames": 180,
+  "values": [
+   0.9200000166893005,
+   0.8479999899864197,
+   0.6800000071525574,
+   1.0
+  ],
+  "src": "weapon\\w13\\069.arc mat0",
+  "cn": "反照率染色",
+  "kind_cn": "颜色曲线"
+ },
+ {
+  "label": "$Globals.fConstantColor",
+  "cb": 2066489709,
+  "var": 1531137025,
+  "kind": 17,
+  "keys": 2,
+  "frames": 10,
+  "values": [
+   0.6000000238418579,
+   0.6000000238418579,
+   0.6000000238418579,
+   1.0
+  ],
+  "src": "weapon\\w00\\028.arc mat1",
+  "cn": "常量颜色（整体覆盖）",
+  "kind_cn": "颜色"
+ },
+ {
+  "label": "$Globals.fConstantColor",
+  "cb": 2066489709,
+  "var": 1531137025,
+  "kind": 33,
+  "keys": 5,
+  "frames": 240,
+  "values": [
+   1.2000000476837158,
+   1.2000000476837158,
+   1.2000000476837158,
+   1.0
+  ],
+  "src": "weapon\\w00\\102.arc mat0",
+  "cn": "常量颜色（整体覆盖）",
+  "kind_cn": "颜色曲线"
+ },
+ {
+  "label": "$Globals.fConstantColor",
+  "cb": 2066489709,
+  "var": 1531137025,
+  "kind": 1,
+  "keys": 5,
+  "frames": 240,
+  "values": [
+   2.0,
+   2.0,
+   2.0,
+   1.0
+  ],
+  "src": "stage\\m04n\\a03.arc mat0",
+  "cn": "常量颜色（整体覆盖）",
+  "kind_cn": "颜色"
+ },
+ {
+  "label": "$Globals.fEmissionColor",
+  "cb": 2066489709,
+  "var": 1531119617,
+  "kind": 33,
+  "keys": 4,
+  "frames": 180,
+  "values": [
+   0.30000001192092896,
+   0.30000001192092896,
+   0.30000001192092896,
+   1.0
+  ],
+  "src": "weapon\\bug\\001.arc mat1",
+  "cn": "自发光颜色",
+  "kind_cn": "颜色曲线"
+ },
+ {
+  "label": "$Globals.fEmissionColor",
+  "cb": 2066489709,
+  "var": 1531119617,
+  "kind": 17,
+  "keys": 3,
+  "frames": 60,
+  "values": [
+   0.12999999523162842,
+   0.12999999523162842,
+   0.12999999523162842,
+   1.0
+  ],
+  "src": "weapon\\bug\\001.arc mat1",
+  "cn": "自发光颜色",
+  "kind_cn": "颜色"
+ },
+ {
+  "label": "$Globals.fPreLightScale",
+  "cb": 2066489709,
+  "var": 1531037697,
+  "kind": 17,
+  "keys": 3,
+  "frames": 150,
+  "values": [
+   0.5,
+   0.5,
+   0.5,
+   1.0
+  ],
+  "src": "stage\\m00d\\m00d.arc mat0",
+  "cn": "预光照强度",
+  "kind_cn": "颜色"
+ },
+ {
+  "label": "$Globals.fSpecularColor",
+  "cb": 2066489709,
+  "var": 1531103233,
+  "kind": 17,
+  "keys": 1,
+  "frames": 6,
+  "values": [
+   1.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "src": "weapon\\w00\\100.arc mat2",
+  "cn": "高光颜色",
+  "kind_cn": "颜色"
+ },
+ {
+  "label": "CBDistortion.fDistortionBlend",
+  "cb": 4023005753,
+  "var": 2386563073,
+  "kind": 16,
+  "keys": 1,
+  "frames": 200,
+  "values": [
+   0.0
+  ],
+  "src": "enemy\\em080_04.arc mat2",
+  "cn": "屏幕扭曲混合",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBDistortion.fDistortionBlend",
+  "cb": 4023005753,
+  "var": 2386563073,
+  "kind": 32,
+  "keys": 7,
+  "frames": 180,
+  "values": [
+   0.5
+  ],
+  "src": "enemy\\em080_04.arc mat2",
+  "cn": "屏幕扭曲混合",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBDistortion.fDistortionFactor",
+  "cb": 4023005753,
+  "var": 2386558977,
+  "kind": 16,
+  "keys": 1,
+  "frames": 200,
+  "values": [
+   10.0
+  ],
+  "src": "enemy\\em080_04.arc mat2",
+  "cn": "屏幕扭曲强度",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBDistortion.fDistortionFactor",
+  "cb": 4023005753,
+  "var": 2386558977,
+  "kind": 32,
+  "keys": 7,
+  "frames": 180,
+  "values": [
+   0.0
+  ],
+  "src": "enemy\\em080_04.arc mat2",
+  "cn": "屏幕扭曲强度",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBMaterial.fDiffuseColor",
+  "cb": 1820332564,
+  "var": 2231371777,
+  "kind": 33,
+  "keys": 6,
+  "frames": 110,
+  "values": [
+   0.8999999761581421,
+   0.8859599828720093,
+   0.6000000238418579,
+   0.4000000059604645
+  ],
+  "src": "weapon\\bug\\030.arc mat3",
+  "cn": "漫反射颜色（底色）",
+  "kind_cn": "颜色曲线"
+ },
+ {
+  "label": "CBMaterial.fDiffuseColor",
+  "cb": 1820332564,
+  "var": 2231371777,
+  "kind": 17,
+  "keys": 4,
+  "frames": 60,
+  "values": [
+   0.5,
+   0.5,
+   0.5,
+   1.0
+  ],
+  "src": "weapon\\w00\\037.arc mat0",
+  "cn": "漫反射颜色（底色）",
+  "kind_cn": "颜色"
+ },
+ {
+  "label": "CBMaterial.fReflectiveColor",
+  "cb": 1820332564,
+  "var": 2231388161,
+  "kind": 17,
+  "keys": 3,
+  "frames": 6,
+  "values": [
+   1.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  "src": "weapon\\w00\\100.arc mat2",
+  "cn": "反射色（金属反光）",
+  "kind_cn": "颜色"
+ },
+ {
+  "label": "CBMaterial.fTransparency",
+  "cb": 1820332564,
+  "var": 2231382017,
+  "kind": 32,
+  "keys": 6,
+  "frames": 110,
+  "values": [
+   0.20000000298023224
+  ],
+  "src": "weapon\\bug\\030.arc mat3",
+  "cn": "透明度",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBMaterial.fTransparency",
+  "cb": 1820332564,
+  "var": 2231382017,
+  "kind": 16,
+  "keys": 4,
+  "frames": 60,
+  "values": [
+   1.0
+  ],
+  "src": "weapon\\w00\\051.arc mat1",
+  "cn": "透明度",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBMaterial.fUVTransform",
+  "cb": 1820332564,
+  "var": 2231405825,
+  "kind": 6,
+  "keys": 6,
+  "frames": 17,
+  "values": [
+   0.0,
+   -0.0,
+   1.0,
+   1.0,
+   0.0
+  ],
+  "src": "weapon\\bug\\030.arc mat0",
+  "cn": "UV 变换①（主贴图滚动）",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBMaterial.fUVTransform",
+  "cb": 1820332564,
+  "var": 2231405825,
+  "kind": 22,
+  "keys": 2,
+  "frames": 10,
+  "values": [
+   0.0,
+   0.30000001192092896,
+   1.0,
+   1.0,
+   0.0
+  ],
+  "src": "weapon\\w00\\051.arc mat1",
+  "cn": "UV 变换①（主贴图滚动）",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBMaterial.fUVTransform",
+  "cb": 1820332564,
+  "var": 2231405825,
+  "kind": 38,
+  "keys": 2,
+  "frames": 60,
+  "values": [
+   0.0,
+   -0.0,
+   1.0,
+   1.0,
+   0.0
+  ],
+  "src": "weapon\\w04\\019.arc mat0",
+  "cn": "UV 变换①（主贴图滚动）",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBMaterial.fUVTransform",
+  "cb": 1820332564,
+  "var": 2231405825,
+  "kind": 70,
+  "keys": 3,
+  "frames": 100,
+  "values": [
+   0.0,
+   -0.0,
+   1.0,
+   1.0,
+   -0.0
+  ],
+  "src": "stage\\m11d\\a04.arc mat0",
+  "cn": "UV 变换①（主贴图滚动）",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBMaterial.fUVTransform2",
+  "cb": 1820332564,
+  "var": 2231438593,
+  "kind": 22,
+  "keys": 3,
+  "frames": 110,
+  "values": [
+   0.0,
+   -0.0,
+   1.0,
+   1.0,
+   0.0
+  ],
+  "src": "weapon\\bug\\030.arc mat3",
+  "cn": "UV 变换②（第二层滚动）",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBMaterial.fUVTransform2",
+  "cb": 1820332564,
+  "var": 2231438593,
+  "kind": 38,
+  "keys": 9,
+  "frames": 800,
+  "values": [
+   -0.05000000074505806,
+   -0.05000000074505806,
+   0.9800000190734863,
+   0.9800000190734863,
+   -0.0
+  ],
+  "src": "stage\\m02d\\a00.arc mat12",
+  "cn": "UV 变换②（第二层滚动）",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "CBMaterial.fUVTransform3",
+  "cb": 1820332564,
+  "var": 2231471361,
+  "kind": 22,
+  "keys": 2,
+  "frames": 1200,
+  "values": [
+   0.0,
+   0.0,
+   1.0,
+   1.0,
+   0.0
+  ],
+  "src": "enemy\\em080_00.arc mat4",
+  "cn": "UV 变换③（第三层滚动）",
+  "kind_cn": "数值"
+ },
+ {
+  "label": "tAlbedoMap.",
+  "cb": 3439784817,
+  "var": 0,
+  "kind": 3,
+  "keys": 1,
+  "frames": 96,
+  "values": [
+   60
+  ],
+  "src": "enemy\\em033_00.arc mat1",
+  "cn": "tAlbedoMap.",
+  "kind_cn": "数值"
+ }
+]

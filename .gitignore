@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+*.zip
+mat_effect_presets.json
+anim_presets_user.json

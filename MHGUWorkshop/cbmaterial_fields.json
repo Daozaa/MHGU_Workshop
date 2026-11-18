@@ -1,0 +1,65 @@
+[
+ {
+  "at": 40,
+  "name": "fDiffuseColor",
+  "type": 14188544,
+  "comps": 3,
+  "w4": 33554432,
+  "off": 0,
+  "w4hi": 512
+ },
+ {
+  "at": 68,
+  "name": "fTransparency",
+  "type": 5275648,
+  "comps": 1,
+  "w4": 33555200,
+  "off": 3,
+  "w4hi": 512
+ },
+ {
+  "at": 96,
+  "name": "fReflectiveColor",
+  "type": 14188544,
+  "comps": 3,
+  "w4": 33555456,
+  "off": 4,
+  "w4hi": 512
+ },
+ {
+  "at": 124,
+  "name": "fTransparencyVolume",
+  "type": 5275648,
+  "comps": 1,
+  "w4": 33556224,
+  "off": 7,
+  "w4hi": 512
+ },
+ {
+  "at": 152,
+  "name": "fUVTransform",
+  "type": 35651584,
+  "comps": 4,
+  "w4": 16779264,
+  "off": 8,
+  "w4hi": 256
+ },
+ {
+  "at": 180,
+  "name": "fUVTransform2",
+  "type": 35651584,
+  "comps": 4,
+  "w4": 16781312,
+  "off": 16,
+  "w4hi": 256
+ },
+ {
+  "at": 208,
+  "name": "fUVTransform3",
+  "type": 35651584,
+  "comps": 4,
+  "w4": 16783360,
+  "off": 24,
+  "w4hi": 256
+ }
+]
