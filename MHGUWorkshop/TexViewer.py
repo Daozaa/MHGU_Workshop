@@ -1,6 +1,6 @@
 import os
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import texview
 
@@ -60,6 +60,9 @@ class TexViewer(tk.Toplevel):
                    ).pack(side="right")
         ttk.Button(bar, text="导出 PNG…", command=self.export_png
                    ).pack(side="right", padx=6)
+        if self.on_replace and self.info.format_id == 0x17:
+            ttk.Button(bar, text="缩放 Alpha…", command=self.scale_alpha
+                       ).pack(side="right")
         ttk.Button(bar, text="适应窗口", command=self.fit
                    ).pack(side="right", padx=6)
         ttk.Label(bar, text="滚轮缩放｜拖动平移", foreground="#888").pack(
@@ -77,6 +80,7 @@ class TexViewer(tk.Toplevel):
         self.after(150, self.fit)
 
     def _load_photo(self):
+        self._cache_key = self._cache_img = None
         try:
             self.photo = texview.photo_image(self, self.data, 1024)
         except Exception as exc:
@@ -154,6 +158,31 @@ class TexViewer(tk.Toplevel):
         self.pan = (px + ev.x - x0, py + ev.y - y0)
         self.redraw()
 
+    def _apply_replacement(self, new_tex):
+        self.data = new_tex
+        self.info = texview.parse_tex(new_tex)
+        self._load_photo()
+        self.fit()
+        self.on_replace(new_tex)
+
+    def scale_alpha(self):
+        percent = simpledialog.askinteger(
+            "缩放贴图 Alpha", "保留原 Alpha 的百分比。50 表示减半。\n"
+            "引用这张贴图的材质会一起生效。",
+            parent=self, minvalue=0, maxvalue=100, initialvalue=50)
+        if percent is None or percent == 100:
+            return
+        self.config(cursor="watch")
+        self.update_idletasks()
+        try:
+            new_tex = texview.scale_dxt5_alpha(self.data, percent)
+        except ValueError as exc:
+            messagebox.showerror("缩放 Alpha", str(exc), parent=self)
+            return
+        finally:
+            self.config(cursor="")
+        self._apply_replacement(new_tex)
+
     def export_png(self):
         p = filedialog.asksaveasfilename(
             parent=self, title="导出 PNG", defaultextension=".png",
@@ -192,11 +221,7 @@ class TexViewer(tk.Toplevel):
             messagebox.showerror("替换", str(exc))
             return
         self.config(cursor="")
-        self.data = new_tex
-        self.info = texview.parse_tex(new_tex)
-        self._load_photo()
-        self.fit()
-        self.on_replace(new_tex)
+        self._apply_replacement(new_tex)
         messagebox.showinfo("替换", "已替换（%d 字节）\n\n记得在工坊里「原地保存」写回 arc。"
                             % len(new_tex))
 

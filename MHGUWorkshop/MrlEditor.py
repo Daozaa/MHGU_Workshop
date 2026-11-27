@@ -5,7 +5,7 @@ import struct
 import sys
 import zlib
 
-__version__ = "3.10.3"
+__version__ = "3.10.4"
 __build__ = "2026-11-14"
 
 MAGIC = b"MRL\x00"
@@ -163,8 +163,6 @@ class MrlFile(object):
         self.raw = bytearray(data)
         self.path = path
 
-        self.texbind_edits = {}
-
         self.binary_dirty = set()
         self._parse()
 
@@ -212,8 +210,15 @@ class MrlFile(object):
                         for k in range(nf)]
             self.materials.append(m)
 
-    TEX_SLOT_OFF = 0x7C
+    BASE_TEX_COMMAND = b"\xc3\xcd\x1d\x37"
     TEX_HASH_OFF = 0xA0
+
+    @classmethod
+    def _base_tex_slot_offset(cls, binary):
+
+        offsets = [off + 4 for off in range(0, min(len(binary), BIN_SZ) - 7, 12)
+                   if binary[off:off + 4] == cls.BASE_TEX_COMMAND]
+        return offsets[0] if len(offsets) == 1 else None
 
     def set_texture_name(self, index, name):
         if not (0 <= index < len(self.textures)):
@@ -225,7 +230,8 @@ class MrlFile(object):
 
     def material_tex_slot(self, index):
         b = self.materials[index].binary
-        return b[self.TEX_SLOT_OFF] if len(b) > self.TEX_SLOT_OFF else 0
+        offset = self._base_tex_slot_offset(b)
+        return b[offset] if offset is not None else 0
 
     def material_tex_hash(self, index):
         b = self.materials[index].binary
@@ -242,19 +248,18 @@ class MrlFile(object):
                              % (self.tex_count, self.tex_count))
         m = self.materials[index]
         b = bytearray(m.binary)
-        if len(b) <= self.TEX_SLOT_OFF:
-            raise ValueError("材质 %d 参数块太短，没有贴图槽字段" % index)
-        b[self.TEX_SLOT_OFF] = slot
+        offset = self._base_tex_slot_offset(b)
+        if offset is None:
+            raise ValueError("材质 %d 没有可识别的基础贴图槽" % index)
+        b[offset] = slot
         m.binary = bytes(b)
-        self.texbind_edits[index] = (slot, None)
+        self.binary_dirty.add(index)
         return slot
 
     def used_tex_slots(self):
         out = {}
         for m in self.materials:
-            if len(m.binary) <= self.TEX_SLOT_OFF:
-                continue
-            slot = m.binary[self.TEX_SLOT_OFF]
+            slot = self.material_tex_slot(m.index)
             if not slot:
                 continue
             h = struct.unpack_from("<I", m.binary, self.TEX_HASH_OFF)[0] \
@@ -266,7 +271,8 @@ class MrlFile(object):
         path = (path or "").strip()
         if not path:
             raise ValueError("贴图路径不能为空")
-        if len(path) > 63:
+        p = path.encode("ascii")
+        if len(p) > 63:
             raise ValueError("路径最长 63 字节（arc 条目名，不带扩展名）")
         n = self.tex_count
         idx = n if index is None else int(index)
@@ -274,10 +280,9 @@ class MrlFile(object):
             raise ValueError("插入位置应在 0~%d" % n)
         ent = bytearray(TEX_SZ)
         struct.pack_into("<I", ent, 0, TEX_HASH)
-        p = path.encode("ascii", "replace")[:63]
         ent[12:12 + len(p)] = p
         ins = self.tex_off + TEX_SZ * idx
-        d = bytearray(self.raw)
+        d = bytearray(self.patch_bytes())
         d[ins:ins] = bytes(ent)
         struct.pack_into("<I", d, 0x0C, n + 1)
         desc_off = struct.unpack_from("<I", d, 0x18)[0] + TEX_SZ
@@ -293,12 +298,14 @@ class MrlFile(object):
             for i in range(self.mat_count):
                 b = desc_off + i * DESC_SZ
                 doff = struct.unpack_from("<I", d, b + 0x34)[0]
-                if not (0 < doff < len(d) - self.TEX_HASH_OFF):
+                offset = self._base_tex_slot_offset(self.materials[i].binary)
+                if offset is None or not (0 < doff < len(d) - offset):
                     continue
-                s = d[doff + self.TEX_SLOT_OFF]
+                s = d[doff + offset]
                 if s and s > idx:
-                    d[doff + self.TEX_SLOT_OFF] = s + 1
+                    d[doff + offset] = s + 1
         self.raw = d
+        self.binary_dirty.clear()
         self._parse()
         return idx
 
@@ -306,7 +313,7 @@ class MrlFile(object):
         if not (0 <= index < self.tex_count):
             raise ValueError("贴图下标越界")
         start = self.tex_off + TEX_SZ * index
-        d = bytearray(self.raw)
+        d = bytearray(self.patch_bytes())
         del d[start:start + TEX_SZ]
         struct.pack_into("<I", d, 0x0C, self.tex_count - 1)
         desc_off = struct.unpack_from("<I", d, 0x18)[0] - TEX_SZ
@@ -320,21 +327,23 @@ class MrlFile(object):
         for i in range(self.mat_count):
             b = desc_off + i * DESC_SZ
             doff = struct.unpack_from("<I", d, b + 0x34)[0]
-            if not (0 < doff < len(d) - self.TEX_HASH_OFF):
+            offset = self._base_tex_slot_offset(self.materials[i].binary)
+            if offset is None or not (0 < doff < len(d) - offset):
                 continue
-            s = d[doff + self.TEX_SLOT_OFF]
+            s = d[doff + offset]
             if s == index + 1:
-                d[doff + self.TEX_SLOT_OFF] = 0
+                d[doff + offset] = 0
             elif s > index + 1:
-                d[doff + self.TEX_SLOT_OFF] = s - 1
+                d[doff + offset] = s - 1
         self.raw = d
+        self.binary_dirty.clear()
         self._parse()
         return self.tex_count
 
     EFFECT_FMT = 3
     EFFECT_FIELDS = ("floats", "size", "extras", "binary", "anim")
 
-    EFFECT_KEEP_RANGES = ((0x7C, 1), (0x100, 4), (0x10C, 4))
+    EFFECT_KEEP_RANGES = ((0x100, 4), (0x10C, 4))
 
     EFFECT_KEEP_EXTRAS = (1, 3)
 
@@ -381,12 +390,14 @@ class MrlFile(object):
             if len(blob) < len(m.binary):
                 raise ValueError("参数块长度不对（源 %d / 目标 %d）"
                                  % (len(blob), len(m.binary)))
-            nb = bytearray(m.binary)
-            for k in range(len(nb)):
-                nb[k] = blob[k]
+            nb = bytearray(blob[:len(m.binary)])
             for off, ln in self.EFFECT_KEEP_RANGES:
                 for k in range(off, min(off + ln, len(nb))):
                     nb[k] = m.binary[k]
+            source_slot = self._base_tex_slot_offset(m.binary)
+            target_slot = self._base_tex_slot_offset(nb)
+            if source_slot is not None and target_slot is not None:
+                nb[target_slot] = m.binary[source_slot]
             m.binary = bytes(nb)
             self.binary_dirty.add(index)
         a64 = effect.get("anim") or ""
@@ -421,11 +432,6 @@ class MrlFile(object):
             for k in range(5):
                 struct.pack_into("<I", out, m.desc_off + 0x0C + k * 4,
                                  m.extra_hashes[k] & 0xFFFFFFFF)
-
-            if m.index in self.texbind_edits:
-                _slot = self.texbind_edits[m.index][0]
-                if 0x7C < len(out) - m.data_off:
-                    out[m.data_off + 0x7C] = _slot & 0xFF
 
             base = m.data_off + BIN_SZ
             for k in sorted(m.dirty_floats):
@@ -710,16 +716,15 @@ class MrlFile(object):
         if len(desc) != DESC_SZ or not param:
             raise ValueError("模板数据不对")
         m0 = self.materials[index]
-        if keep_tex_slot and len(m0.binary) > 0xA4 and len(param) > 0xA4:
-            slot = m0.binary[self.TEX_SLOT_OFF]
-            tex_hash = struct.unpack_from("<I", m0.binary, 0xA0)[0]
-            param[self.TEX_SLOT_OFF] = slot
-            struct.pack_into("<I", param, 0xA0, tex_hash)
-
-            if len(param) > 0x5C:
-                struct.pack_into("<I", param, 0x58, slot)
+        if keep_tex_slot:
+            slot = self._base_tex_slot_offset(m0.binary)
+            target = self._base_tex_slot_offset(param)
+            if slot is not None and target is not None:
+                param[target] = m0.binary[slot]
         param = bytes(param)
         d = self.materials[index].desc_off
+        self.raw = bytearray(self.patch_bytes())
+        self.binary_dirty.clear()
         name = struct.unpack_from("<I", self.raw, d + 4)[0]
         off = len(self.raw)
         self.raw += param
@@ -1593,11 +1598,14 @@ def make_transparency_anim(frames=120, low=0.35):
                           hint=dict(flags=0x00040007, name=TRANS_ANIM_NAME,
                                     frames=frames))
 
-def apply_transparency(f, index, frames=120, low=0.35):
+def apply_static_alpha(f, index):
     m = f.materials[index]
     if m.size != 800:
-        raise ValueError("透明呼吸只支持 800B 标准材质（当前 %d B）" % m.size)
+        raise ValueError("贴图 Alpha 支持 800B 标准材质（当前 %d B）" % m.size)
     f.apply_material_states(index, TRANS_EXTRAS, TRANS_WORDS)
+
+def apply_transparency(f, index, frames=120, low=0.35):
+    apply_static_alpha(f, index)
     blk = make_transparency_anim(frames, low)
     f.set_animation(index, blk)
     return len(blk)
@@ -1664,7 +1672,29 @@ MAT_TEMPLATES = [
     dict(name="半透明·平光",
          desc="游戏原装平光半透明（23823D1B / 608 字节）：无光照平涂 + 透明混合，武器上能显示、不播材质动画",
          blob='Gz2CI4WGDvVgAgAAjtGx07mRE7jOoUJTDcANIQAAnJEAAAAAAAAAAAAAAAAAAAAARAIAAAACAACgCgAAwM39Xuy1yV3vVSB4wc1NIaAAAAAUEoBswM0NX+0F6dDwpXnXwM0dX/HFA9TxxQPUwM0tX+5l4KPydfZlwc3dFiABAABtISx7wM3dV3XHq4x95XYcw80dNwEAAABx8wbNws0tIiKSp8oikqfKwM0Nd3HXfD5wV9o2wM0td3PXPmBy1ziUwM0tV3Zn9j5y1R0XwM0tWqOl6mOiZf3+AAAAAAAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AACBBAACAPwAAAIAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAgAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAACAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AAIA/AAAAAJqZGT8K1yM8AACAPwAAgEAAAIBCAAAAAAAAAAAAAIA/AACAPwAAgD8AAAAAAACAPwAAgD8AAIA/zczMPQAAAD8AAAA/AAAAPwAAAAAAAIA/AACAPwAAAAAAAAAAAAAAAAAAAADNzEw9zcxMPQAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AAIBBAAAAPwAAAD8AAAA/AAAAAAAAgD8AAIA/AACAPwAAgD+amZk+AACAPwAAAAAAAAAAsHKoPqMG8z6TGMQ+AAAAAAAAAAAAAIA/AAAAAAAAgD9Mpqo+AACAPwAAgD/NzEw+AACAPwAAgD8AAIA/AAAAAAAAgD8AAIA/AACAPwAAAAA='),
+    dict(name="卡通带阴影",
+         desc="库拉蒂 V2 的 608B 不透明卡通材质，保留当前基础贴图槽。阴影随场景变化。",
+         blob=(
+             'Gz2CI9UADl1gAgAAhtGyYrmRE7jC8YwQDcANIAAAgIwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwM39Xuy1yV3v'
+             'VSB4wc1NIaAAAAAUEoBswM0NX+0F6dDwpXnXwM0dX/HFA9TxxQPUwM0tX+5l4KPydfZlwc3dFiABAABtISx7wM3dV3XH'
+             'q4x95XYcw80dNwEAAABx8wbNws0tIiKSp8oikqfKwM0Nd3HXfD5wV9o2wM0td3PXPmBy1ziUwM0tV3Zn9j5y1R0XwM0t'
+             'WqOl6mOiZf3+AAAAAAAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AACBBAACAPwAAAIAAAAAAAAAAAAAAAAAAAIA/'
+             'AAAAAAAAAAAAAIA/AAAAgAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAACAAAAAAAAAAAAAAAAAAACAPwAAAAAA'
+             'AAAAAAAAAAAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AAIA/AAAAAJqZGT8K1yM8AACAPwAA'
+             'gEAAAIBCAAAAAAAAAAAAAIA/AACAPwAAgD8AAAAAAACAPwAAgD8AAIA/zczMPQAAAD8AAAA/AAAAPwAAAAAAAIA/AACA'
+             'PwAAAAAAAAAAAAAAAAAAAADNzEw9zcxMPQAAgD8AAIA/AACAPwAAgD8AAIA/AACAPwAAgD8AAIBBAAAAPwAAAD8AAAA/'
+             'AAAAAAAAgD8AAIA/AACAPwAAgD+amZk+AACAPwAAAAAAAAAAsHKoPqMG8z6TGMQ+AAAAAAAAAAAAAIA/AAAAAAAAgD9M'
+             'pqo+AACAPwAAgD/NzEw+AACAPwAAgD8AAIA/AAAAAAAAgD8AAIA/AACAPwAAAAA=')),
 ]
+
+_flat_alpha_source = next(t for t in MAT_TEMPLATES if t["name"] == "半透明·平光")
+_flat_alpha_blob = bytearray(base64.b64decode(_flat_alpha_source["blob"]))
+struct.pack_into("<I", _flat_alpha_blob, 12, TRANS_EXTRAS[0])
+MAT_TEMPLATES.append(dict(
+    name="半透明·常规",
+    desc="平光材质，使用常规 Alpha 混合。可用贴图查看器的「缩放 Alpha…」调低整体不透明度。",
+    blob=base64.b64encode(_flat_alpha_blob).decode("ascii"),
+))
 
 def _arc_table(data):
     if data[:4] != b'ARC\x00':
@@ -2006,7 +2036,7 @@ def _enable_dpi_awareness():
     except Exception:
         pass
 
-def run_gui(initial=None, parent=None):
+def run_gui(initial=None, parent=None, *, initial_data=None, arc_model=None):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
 
@@ -2355,26 +2385,28 @@ def run_gui(initial=None, parent=None):
                command=_fx_apply_preset).pack(side="left", padx=2)
     ttk.Button(fxbar, text="删预设", width=7,
                command=_fx_del_preset).pack(side="left", padx=2)
-    def _fx_trans():
+    def _fx_trans(animated):
         f, i = _fx_sel()
         if f is None:
             return
         try:
-            n = apply_transparency(f, i, 120)
+            if animated:
+                apply_transparency(f, i, 120)
+            else:
+                apply_static_alpha(f, i)
         except Exception as exc:
-            messagebox.showerror("透明呼吸", str(exc))
+            messagebox.showerror("透明设置", str(exc))
             return
         _refresh_list()
         mat_list.selection_clear(0, tk.END)
         mat_list.selection_set(i)
         _refresh_detail()
         status_lbl.config(
-            text="材质 %d 已设为透明呼吸（混合+透明函数，动画 %d 字节）" % (i, n),
+            text="材质 %d 已启用%s" % (i, "透明呼吸" if animated else "贴图 Alpha"),
             foreground="#2d6cdf")
 
-    ttk.Button(fxbar, text="透明呼吸", width=8, command=_fx_trans).pack(side="left", padx=(10, 2))
-    ttk.Label(fxbar, text="（复制/粘贴=参数+外观状态+动画；贴图槽/材质id/深度·IA状态保留目标自己的）",
-              foreground="#9aa3ae").pack(side="left", padx=(8, 0))
+    ttk.Button(fxbar, text="贴图 Alpha", command=lambda: _fx_trans(False)).pack(side="left", padx=(8, 2))
+    ttk.Button(fxbar, text="透明呼吸", width=8, command=lambda: _fx_trans(True)).pack(side="left", padx=2)
     _fx_refresh_combo()
 
     def _refresh_slot_choices():
@@ -2409,8 +2441,7 @@ def run_gui(initial=None, parent=None):
             return
         _refresh_detail()
         status_lbl.config(
-            text="材质 %d 贴图引用的第 %d 条（只改 +0x7C，不动透明函数）——按「另存为」/ 回读保存"
-                 % (i, slot), foreground="#2d6cdf")
+            text="材质 %d 已使用第 %d 条贴图" % (i, slot), foreground="#2d6cdf")
 
     slotbar = ttk.Frame(par_frame)
     slotbar.pack(anchor="w", pady=(4, 0))
@@ -2472,27 +2503,25 @@ def run_gui(initial=None, parent=None):
         ti = max(0, min(int(ti), len(MAT_TEMPLATES) - 1))
         if not messagebox.askyesno(
                 "套用材质模板",
-                "「%s」是把材质**整块替换**（含贴图槽位 / 状态字），\n"
-                "等于换成捐献者的材质布局。\n\n"
-                "⚠ 贴图可能会错乱或消失（槽位含义变了）。\n"
-                "建议先保存一次 arc（会自动留备份）再套。\n\n"
-                "继续吗？" % MAT_TEMPLATES[ti]["name"]):
+                "将「%s」套用到 %d 个选中材质。\n%s\n\n"
+                "保留名称与可识别的基础贴图槽。模板会替换渲染方式并清除旧动画。"
+                % (MAT_TEMPLATES[ti]["name"], len(sel), MAT_TEMPLATES[ti]["desc"])):
             return
         blob = base64.b64decode(MAT_TEMPLATES[ti]["blob"])
         try:
-            n = f.apply_material_template(sel[0], blob)
+            edited = MrlFile(path=f.path, data=f.patch_bytes())
+            for index in sel:
+                edited.apply_material_template(index, blob)
         except Exception as exc:
             messagebox.showerror("材质模板", str(exc))
             return
+        state['file'] = edited
         _refresh_list()
         mat_list.selection_clear(0, tk.END)
-        mat_list.selection_set(sel[0])
+        for index in sel:
+            mat_list.selection_set(index)
         _refresh_detail()
-        messagebox.showinfo("材质模板",
-                            "已把「%s」套到材质 %d（参数块 %d 字节）\n\n"
-                            "布局已换成模板的（如 608 = 卡通）。\n"
-                            "如果进游戏发现贴图错乱，用 arc 的 .bak_ 备份还原。"
-                            % (MAT_TEMPLATES[ti]["name"], sel[0], n))
+        status_lbl.config(text="已套用「%s」到 %d 个材质" % (MAT_TEMPLATES[ti]['name'], len(sel)))
 
     def _swap_family(h, nm):
         f, sel = state["file"], mat_list.curselection()
@@ -3235,13 +3264,16 @@ def run_gui(initial=None, parent=None):
             return
         messagebox.showinfo("已导出", p)
 
-    def _show_meshmap(mod_path):
+    def _show_meshmap(mod_path, arc_bytes=None, apply_to_arc=None):
         f = state["file"]
         if not f or not mod_path:
             return None
         try:
-            with open(mod_path, "rb") as fh:
-                mod_bytes = fh.read()
+            if arc_bytes is None:
+                with open(mod_path, "rb") as fh:
+                    mod_bytes = fh.read()
+            else:
+                mod_bytes = arc_bytes
         except Exception as exc:
             messagebox.showerror("网格 → 材质", str(exc))
             return None
@@ -3249,8 +3281,7 @@ def run_gui(initial=None, parent=None):
         if info is None:
             messagebox.showinfo("网格 → 材质", "这个 .mod 不是 MHGU(v0xD4)")
             return None
-        state["modbytes"] = mod_bytes
-        state["modpath"] = mod_path
+        pending_mod = mod_bytes
         def _have():
             cur = state.get("file") or f
             return {m.param_hash for m in cur.materials}
@@ -3264,13 +3295,17 @@ def run_gui(initial=None, parent=None):
 
         win = tk.Toplevel(root)
         _tops.append(win)
+        if apply_to_arc:
+            win.transient(root.winfo_toplevel())
+            win.grab_set()
         win.title("网格 → 材质  ·  %s" % os.path.basename(mod_path))
         _sw2, _sh2 = root.winfo_screenwidth(), root.winfo_screenheight()
         win.geometry("%dx%d" % (min(1060, int(_sw2 * 0.72)),
                                 min(620, int(_sh2 * 0.64))))
         win.after(30, lambda w=win: paint(w))
         ttk.Label(win, foreground="#666",
-                  text="编号 = Blender 里 Mesh_00N 的 N。顺序：① 主窗口「＋ 复制材质」（mrl 侧）→ ② 这里「＋ 加材质名」加同名（.mod 侧）→ ③ 选网格 + 选材质 + 套用 → ④ 保存 .mod。红色 = mrl 里找不到这个材质名"
+                  text=("选网格和材质后点「套用」，再点「写入当前 ARC」。红色表示 MRL 缺少同名材质。"
+                        if apply_to_arc else "编号对应 Blender 的 Mesh_00N。红色表示 MRL 缺少同名材质。")
                   ).pack(anchor="w", padx=6, pady=(6, 2))
         cols = ("mesh", "type", "verts", "mat", "name", "ok")
         tv = ttk.Treeview(win, columns=cols, show="headings", height=14)
@@ -3313,10 +3348,17 @@ def run_gui(initial=None, parent=None):
         ttk.Label(row1, text="改选中网格的材质：").pack(side="left")
         pick_var = tk.StringVar()
         pick = ttk.Combobox(row1, textvariable=pick_var, state="readonly", width=40)
-        pick["values"] = ["%d — %s" % (i, n) for i, n in enumerate(info["names"])]
+        choices = list(info['names'])
+        if apply_to_arc:
+            for material in f.materials:
+                name = name_of_hash(material.param_hash)
+                if name and name_hash(name) == material.param_hash and name not in choices:
+                    choices.append(name)
+        pick['values'] = choices
         pick.pack(side="left", padx=4)
 
         def _apply_mat():
+            nonlocal pending_mod
             sel = tv.selection()
             if not sel:
                 messagebox.showinfo("网格 → 材质", "先在表里选一个网格")
@@ -3327,17 +3369,26 @@ def run_gui(initial=None, parent=None):
                 return
             mesh_i = int(tv.item(sel[0], "values")[0]) - 1
             try:
-                new_bytes = mod_set_mesh_material(state["modbytes"], mesh_i, vi)
+                target = choices[vi]
+                data = pending_mod
+                if apply_to_arc and name_hash(target) not in _have():
+                    raise ValueError('该名字在 MRL 中找不到对应材质')
+                if not apply_to_arc:
+                    mi = vi
+                elif target not in info['names']:
+                    data = mod_add_material_name(data, target)
+                    mi = len(info['names'])
+                else:
+                    mi = info['names'].index(target)
+                pending_mod = mod_set_mesh_material(data, mesh_i, mi)
             except Exception as exc:
                 messagebox.showerror("网格 → 材质", str(exc))
                 return
-            state["modbytes"] = new_bytes
-            nmat = read_mod_materials(new_bytes)
-            info["meshes"] = nmat["meshes"]
-            info["mesh_mats"] = nmat["mesh_mats"]
+            nmat = read_mod_materials(pending_mod)
+            info.update(nmat)
             _fill()
             status.config(text="网格 %d 已改为材质 %d「%s」（记得「保存 .mod」）"
-                          % (mesh_i + 1, vi, _mat_name(vi)), foreground="#2d6cdf")
+                          % (mesh_i + 1, mi, _mat_name(mi)), foreground="#2d6cdf")
 
         ttk.Button(row1, text="套用", width=6, command=_apply_mat).pack(side="left")
 
@@ -3345,6 +3396,7 @@ def run_gui(initial=None, parent=None):
         row2.pack(fill="x", pady=(4, 0))
 
         def _add_mat_name():
+            nonlocal pending_mod
             nm = _ask_string(
                 "给 .mod 加材质名",
                 "新材质名（要和 mrl 里新材质的名字一模一样）:",
@@ -3352,12 +3404,13 @@ def run_gui(initial=None, parent=None):
             if not nm:
                 return
             try:
-                state["modbytes"] = mod_add_material_name(state["modbytes"], nm.strip())
+                pending_mod = mod_add_material_name(pending_mod, nm.strip())
             except Exception as exc:
                 messagebox.showerror("加材质名", str(exc))
                 return
-            info["names"] = mod_material_names(state["modbytes"])
-            pick["values"] = ["%d — %s" % (i, n) for i, n in enumerate(info["names"])]
+            info["names"] = mod_material_names(pending_mod)
+            choices[:] = info['names']
+            pick['values'] = choices
 
             bound = None
             mrl = state.get("file")
@@ -3376,8 +3429,9 @@ def run_gui(initial=None, parent=None):
                 status.config(text="已加材质名「%s」并绑到 mrl 材质 %d（记得保存 .mod 和 mrl）"
                               % (nm.strip(), bound), foreground="#2d6cdf")
 
-        ttk.Button(row2, text="＋ 加材质名", width=11,
-                   command=_add_mat_name).pack(side="left", padx=(6, 0))
+        if not apply_to_arc:
+            ttk.Button(row2, text="＋ 加材质名", width=11,
+                       command=_add_mat_name).pack(side="left", padx=(6, 0))
 
         def _align_names():
             mrl = state.get("file")
@@ -3397,25 +3451,34 @@ def run_gui(initial=None, parent=None):
             else:
                 status.config(text="材质名本来就都对得上", foreground="#008800")
 
-        ttk.Button(row2, text="对齐材质名", width=11,
-                   command=_align_names).pack(side="left", padx=(6, 0))
+        if not apply_to_arc:
+            ttk.Button(row2, text="对齐材质名", width=11,
+                       command=_align_names).pack(side="left", padx=(6, 0))
 
         def _save_mod():
+            if apply_to_arc:
+                try:
+                    apply_to_arc(pending_mod, mod_bytes)
+                except Exception as exc:
+                    messagebox.showerror("写入模型失败", str(exc), parent=win)
+                    return
+                win.destroy()
+                return
             p = filedialog.asksaveasfilename(
                 title="保存 .mod", defaultextension=".mod",
-                initialfile=os.path.splitext(os.path.basename(state["modpath"]))[0] + "_改.mod",
+                initialfile=os.path.splitext(os.path.basename(mod_path))[0] + "_改.mod",
                 filetypes=[("MT Framework model", "*.mod"), ("所有文件", "*.*")])
             if not p:
                 return
             try:
                 with open(p, "wb") as fh:
-                    fh.write(state["modbytes"])
+                    fh.write(pending_mod)
             except Exception as exc:
                 messagebox.showerror("保存失败", str(exc))
                 return
             status.config(text="已保存 %s" % p, foreground="#008800")
 
-        ttk.Button(row2, text="保存 .mod…", width=13,
+        ttk.Button(row2, text="写入当前 ARC" if apply_to_arc else "保存 .mod…", width=14,
                    command=_save_mod).pack(side="right")
 
         status = ttk.Label(win, text="共 %d 个网格、%d 个材质"
@@ -3438,6 +3501,14 @@ def run_gui(initial=None, parent=None):
     def do_meshmap():
         if not state["file"]:
             messagebox.showinfo("网格 → 材质", "先打开一个 .mrl")
+            return
+        if arc_model:
+            try:
+                model = arc_model()
+            except ValueError as exc:
+                messagebox.showinfo("网格 → 材质", str(exc))
+                return
+            _show_meshmap(*model)
             return
         p = filedialog.askopenfilename(
             title="选择 .mod（看每个网格用哪个材质）",
@@ -3519,8 +3590,10 @@ def run_gui(initial=None, parent=None):
 
     bar = ttk.Frame(root, padding=(6, 2))
     bar.pack(fill="x")
-    ttk.Button(bar, text="打开 .mrl", command=do_open).pack(side="left")
-    ttk.Button(bar, text="另存为", command=do_save).pack(side="left", padx=4)
+    if initial_data is None:
+        ttk.Button(bar, text="打开 .mrl", command=do_open).pack(side="left")
+    ttk.Button(bar, text="导出 MRL…" if initial_data is not None else "另存为",
+               command=do_save).pack(side="left", padx=4)
     ttk.Button(bar, text="导出字段CSV", command=do_dump).pack(side="left", padx=4)
     ttk.Button(bar, text="网格 → 材质…", command=do_meshmap).pack(side="left", padx=4)
     ttk.Button(bar, text="＋ 复制材质", command=do_add_material).pack(side="left", padx=4)
@@ -3549,7 +3622,7 @@ def run_gui(initial=None, parent=None):
         mat_list.selection_clear(0, "end")
         mat_list.selection_set(i0)
         _refresh_detail()
-        status_lbl.config(text="材质 %d 已改名为「%s」——记得「回读 mrl 到 arc」再保存"
+        status_lbl.config(text="材质 %d 已改名为「%s」"
                                % (i0, nm.strip()), foreground="#2d6cdf")
 
     ttk.Button(bar, text="材质改名…", command=do_rename_material).pack(side="left", padx=4)
@@ -3686,14 +3759,10 @@ def run_gui(initial=None, parent=None):
         tex_bytes = None
         tex_name = ""
         try:
-            m = f.materials[mi]
-            names = [tx["name"] for tx in f.textures]
-            for nm in names[:3]:
-                if TEX_PROVIDER:
-                    tex_bytes = TEX_PROVIDER(nm)
-                    if tex_bytes:
-                        tex_name = nm
-                        break
+            slot = f.material_tex_slot(mi)
+            if TEX_PROVIDER and 1 <= slot <= len(f.textures):
+                tex_name = f.textures[slot - 1]['name']
+                tex_bytes = TEX_PROVIDER(tex_name)
         except Exception:
             tex_bytes = None
 
@@ -3873,9 +3942,9 @@ def run_gui(initial=None, parent=None):
                            style="Status.TLabel", anchor="w", padding=(10, 3))
     status_lbl.pack(fill="x")
 
-    if initial and os.path.isfile(initial):
+    if initial_data is not None or (initial and os.path.isfile(initial)):
         try:
-            f = MrlFile(initial)
+            f = MrlFile(path=initial, data=initial_data)
             state["file"] = f
             globals()['ACTIVE_FILE'] = f
             lbl.config(text="%s   (%d 材质 / %d 贴图)" % (
@@ -3963,6 +4032,8 @@ def run_gui(initial=None, parent=None):
 
     if not _embed:
         root.mainloop()
+    else:
+        return lambda: state['file']
 
 def _walk(w):
     yield w
@@ -4011,11 +4082,11 @@ if __name__ == "__main__":
     args = [a for a in sys.argv[1:]]
     if "--selftest" in args:
         args.remove("--selftest")
-        DIRP = (args[0] if args else
-                r"C:\Users\20243\Documents\怪物猎人工具\怪物猎人GU mod制作夹"
-                r"\工作空间\测试空间\mrl样本")
+        DIRP = args[0] if args else os.curdir
         import glob
         files = sorted(glob.glob(os.path.join(DIRP, "*.mrl")))
+        if not files:
+            sys.exit("用法: python MrlEditor.py --selftest <含 .mrl 样本的目录>")
         ok = selftest(files)
         sys.exit(0 if ok else 1)
     elif "--apply-family" in args:
@@ -4072,19 +4143,18 @@ if __name__ == "__main__":
         args.remove("--texbind")
         if len(args) < 3:
             print("用法: python MrlEditor.py --texbind <文件.mrl> <材质下标> <槽号1起> [输出.mrl]")
-            print("说明: 材质按参数块 +0x7C 的槽号取第 N 个贴图条目（1 基），条目里的路径就是实际加载的文件。")
-            print("      只改 +0x7C；+0xA0 是透明函数字（FTransparency[Alpha]），不动。")
+            print("说明: 修改材质基础贴图命令的 1 基槽号，0 表示取消引用。")
             sys.exit(2)
         _src, _idx, _slot = args[0], int(args[1]), int(args[2])
         _out = args[3] if len(args) > 3 else (
             os.path.splitext(_src)[0] + ".texbind.mrl")
         _f = MrlFile(_src)
+        _old = _f.material_tex_slot(_idx)
         try:
-            _from = _f.set_material_tex_slot(_idx, _slot)
+            _f.set_material_tex_slot(_idx, _slot)
         except ValueError as e:
             print("错误:", e)
             sys.exit(1)
-        _old = _f.material_tex_slot(_idx)
         _f.save(_out)
         print("材质 %d: 贴图槽 %d -> %d" % (_idx, _old, _slot))
         print("已写入:", _out)

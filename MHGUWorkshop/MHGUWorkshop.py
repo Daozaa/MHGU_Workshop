@@ -3,14 +3,17 @@ import os
 import shutil
 import struct
 import sys
+import tempfile
 import time
 import zlib
+from pathlib import Path
 
 APP_NAME = 'MHGU 工坊'
-APP_VER = '5.7.0'
+APP_VER = '5.8.6'
 MAGIC = b'ARC\x00'
 NAME_LEN = 64
 ENTRY_LEN = 80
+
 EXT = {b'TEX\x00': '.tex', b'MOD\x00': '.mod', b'MRL\x00': '.mrl',
        b'CTC\x00': '.ctc', b'XFS\x00': '.xfs', b'ADR\x00': '.adr',
        b'EMS\x00': '.ems', b'SBC\x00': '.sbc'}
@@ -102,6 +105,7 @@ def parse_arc(data):
             body, is_zlib = raw, False
         out.append(dict(index=i, name=name, hash=h, csz=csz, flag=flag, ofs=ofs,
                         raw=raw, body=body, zlib=is_zlib,
+                        compressed_for=body if is_zlib else None,
                         flag_comp=bool(flag & 0x40000000)))
     return dict(ver=ver, entries=out)
 
@@ -115,7 +119,8 @@ def build_arc(parsed, base=0x8000):
     table, body_bytes, pos = bytearray(), bytearray(), base
     for e in entries:
         if e['zlib']:
-            raw = zlib.compress(e['body'], 9)
+            raw = (e['raw'] if e.get('compressed_for') is e['body'] else
+                   zlib.compress(e['body'], 9))
             flag = 0x40000000 | (len(e['body']) & 0x3FFFFFFF)
         else:
             raw = e['body']
@@ -173,7 +178,225 @@ def make_entry(name, body):
     raw = zlib.compress(body, 9)
     return dict(index=-1, name=name, hash=arc_hash_for(body), csz=len(raw),
                 flag=0x40000000 | len(body), ofs=0, raw=raw, body=body,
-                zlib=True, flag_comp=True)
+                zlib=True, flag_comp=True, compressed_for=body)
+
+def _path_key(name):
+    return name.replace('/', '\\').lower()
+
+def _related(entries, entry, magic):
+    matches = [e for e in entries if e['body'].startswith(magic)]
+    key = _path_key(entry['name'])
+    for candidates in ([e for e in matches if _path_key(e['name']) == key],
+                       [e for e in matches if _path_key(e['name']).rpartition('\\')[0]
+                        == key.rpartition('\\')[0]], matches):
+        if candidates:
+            return candidates[0] if len(candidates) == 1 else None
+    return None
+
+def _texture_body(entries, name):
+    key = _path_key(name)
+    textures = [e for e in entries if e['body'].startswith(b'TEX\0')]
+    matches = [e for e in textures if _path_key(e['name']) == key]
+    if not matches and '\\' not in key:
+        matches = [e for e in textures if _path_key(e['name']).rsplit('\\', 1)[-1] == key]
+    return matches[0]['body'] if len(matches) == 1 else None
+
+def plan_atlas(entries, model, material, texture, new_model=None, *, prefer_existing=False):
+    import MrlEditor as ME
+    import texview
+
+    tex = texview.parse_tex(texture)
+    if tex.version != 160 or not tex.width or not tex.height or not all(m[2] for m in tex.mips):
+        raise ValueError('TEX 的尺寸或 mip 数据不完整')
+    if tex.header_size + tex.overall != len(texture):
+        raise ValueError('TEX 长度与头部不符')
+    body = new_model if new_model is not None else model['body']
+    mod = ME.read_mod_materials(body)
+    if not mod or not mod['meshes']:
+        raise ValueError('模型需要包含 MHGU (0xD4) 网格')
+    if len(mod['meshes']) != struct.unpack_from('<H', body, 8)[0]:
+        raise ValueError('模型的网格表不完整')
+    used = sorted({mesh['material'] for mesh in mod['meshes'] if mesh['verts']})
+    if any(i >= len(mod['names']) or not mod['names'][i] for i in used):
+        raise ValueError('模型中有网格引用不存在的材质名')
+    f = ME.MrlFile(data=material['body'])
+    bindings = []
+    for i in used:
+        name = mod['names'][i]
+        matches = [m for m in f.materials if m.param_hash == ME.name_hash(name)]
+        if len(matches) != 1:
+            raise ValueError(f'模型材质「{name}」在 MRL 里找不到唯一对应项')
+        m = matches[0]
+        old_slot = f.material_tex_slot(m.index)
+        if old_slot:
+            if old_slot > f.tex_count:
+                raise ValueError(f'模型材质「{name}」的基础贴图槽超出 MRL 贴图表')
+            bindings.append((name, m.index, bool(m.anim_size)))
+    if not bindings:
+        raise ValueError('该模型没有可绑定基础贴图的材质')
+
+    hashes = {f.materials[i].param_hash for _, i, _ in bindings}
+    related_models = 0
+    for other in entries:
+        if other is model or not other['body'].startswith(b'MOD\0'):
+            continue
+        if _related(entries, other, b'MRL\0') is material:
+            related_models += 1
+            info = ME.read_mod_materials(other['body'])
+            if info is None or any(ME.name_hash(name) in hashes for name in info['names']):
+                raise ValueError('同一个 MRL 材质被包内其他模型共用，请先拆分材质')
+
+    if prefer_existing and not related_models:
+        slots = {f.material_tex_slot(i) for _, i, _ in bindings}
+        if len(slots) == 1:
+            path = f.textures[next(iter(slots)) - 1]['name']
+            key = _path_key(path)
+            stem = _path_key(model['name']) + '_'
+            existing = [e for e in entries if e['body'].startswith(b'TEX\0')
+                        and _path_key(e['name']) == key]
+            if len(existing) == 1 and key.startswith(stem):
+                return make_entry(existing[0]['name'], texture), material['body'], bindings
+
+    prefix = material['name'].replace('/', '\\').rpartition('\\')[0]
+    used_paths = {_path_key(e['name']) for e in entries}
+    used_paths.update(_path_key(t['name']) for t in f.textures)
+    stem = model['name'].replace('/', '\\').rsplit('\\', 1)[-1]
+    stem = ''.join(c if c.isascii() and (c.isalnum() or c == '_') else '_' for c in stem)
+    max_stem = 63 - len(prefix.encode('ascii')) - bool(prefix) - len('_atlas_BM_999')
+    if max_stem < 1:
+        raise ValueError('模型目录路径太长，无法给图集分配名称')
+    stem = stem[:max_stem]
+    for n in range(1000):
+        name = stem + '_atlas_BM' + (f'_{n}' if n else '')
+        name = prefix + '\\' + name if prefix else name
+        if _path_key(name) not in used_paths:
+            break
+    else:
+        raise ValueError('找不到可用的图集条目名')
+    slot = f.add_texture_entry(name) + 1
+    for _, i, _ in bindings:
+        f.set_material_tex_slot(i, slot)
+    return make_entry(name, texture), f.patch_bytes(), bindings
+
+def prepare_character_materials(entries, model, *, opaque_template=None, translucent_slots=(),
+                                names=None, base_path=None):
+    import base64
+    import MrlEditor as ME
+
+    source = model['body']
+    info = ME.read_mod_materials(source)
+    if not info or 'meshes' not in info:
+        raise ValueError('需要一个有效的 MHGU MOD')
+    material = _related(entries, model, b'MRL\0')
+    if material is None:
+        raise ValueError('找不到唯一匹配的 MRL')
+    mrl = ME.MrlFile(data=material['body'])
+    visible = {mesh['material'] for mesh in info['meshes'] if mesh['verts']}
+    alpha = set(translucent_slots)
+    if not visible or alpha - visible or visible - set(range(len(info['names']))):
+        raise ValueError('MOD 可见材质槽无效')
+    names = dict(names or {})
+    if names.keys() - visible:
+        raise ValueError('只能重命名存在的可见材质槽')
+    target_names = [names.get(i, name) for i, name in enumerate(info['names'])]
+    all_hashes = [ME.name_hash(name) for name in target_names]
+    if len(set(all_hashes)) != len(all_hashes):
+        raise ValueError('MOD 材质名称或哈希重复')
+
+    local_slot = None
+    if base_path is not None:
+        hits = [i + 1 for i, row in enumerate(mrl.textures)
+                if _path_key(row['name']) == _path_key(base_path)]
+        if len(hits) != 1 or _texture_body(entries, base_path) is None:
+            raise ValueError('目标 Base Color 路径缺少 ARC 内唯一的贴图')
+        local_slot = hits[0]
+    translucent = next(t for t in ME.MAT_TEMPLATES if t['name'] == '半透明·常规')
+    blend_template = base64.b64decode(translucent['blob'])
+    out = bytearray(source)
+
+    indices = {}
+    for slot in sorted(visible):
+        old = ME.name_hash(info['names'][slot])
+        matching = [row.index for row in mrl.materials if row.param_hash == old]
+        if len(matching) != 1:
+            raise ValueError(f'MOD 材质槽 {slot} 缺少唯一的 MRL 对应项')
+        indices[slot] = matching[0]
+        changed = all_hashes[slot]
+        if any(row.param_hash == changed and row.index != matching[0] for row in mrl.materials):
+            raise ValueError(f'新材质名称与现有 MRL 记录冲突（槽 {slot}）')
+
+    replacement = None
+    if local_slot is not None:
+        used = {mrl.material_tex_slot(index) for index in indices.values()}
+        if len(used) != 1 or 0 in used or max(used) > mrl.tex_count:
+            raise ValueError('可见材质没有共用一张图集，请先用工坊绑定图集')
+        old_slot = next(iter(used))
+        path = mrl.textures[old_slot - 1]['name']
+        if _path_key(path) != _path_key(base_path):
+            replacement = _texture_body(entries, path)
+            if replacement is None:
+                raise ValueError('当前可见材质的图集并未写进 ARC')
+    for slot, index in indices.items():
+        base_slot = local_slot or mrl.material_tex_slot(index)
+        if not 1 <= base_slot <= mrl.tex_count:
+            raise ValueError(f'MRL 材质 {index} 缺少有效 Base Color 槽')
+        template = blend_template if slot in alpha else opaque_template
+        if template is not None:
+            layouts = {struct.unpack_from('<I', source, info['mesh_off'] + m['index'] * 48 + 20)[0]
+                       for m in info['meshes'] if m['verts'] and m['material'] == slot}
+            if layouts != {0x14D40022}:
+                raise ValueError(f'材质槽 {slot} 的 FVF 与平光预设不匹配，请选对应布局的分件')
+            configured = bytearray(template)
+
+            if len(configured) == 860:
+                struct.pack_into('<I', configured, 60 + 0x10C, base_slot)
+            mrl.apply_material_template(index, configured, keep_tex_slot=False)
+        if not mrl.set_material_tex_slot(index, base_slot):
+            if mrl.material_tex_slot(index) != base_slot:
+                raise ValueError(f'MRL 材质 {index} 无法更新 Base Color 槽')
+        if slot in names:
+            encoded = names[slot].encode('ascii')
+            if not 1 <= len(encoded) <= 127 or b'\0' in encoded:
+                raise ValueError('材质名需为 1–127 字节 ASCII')
+            offset = info['mat_off'] + 128 * slot
+            if offset < 64 or offset + 128 > len(out):
+                raise ValueError('MOD 材质表越界')
+            out[offset:offset + 128] = encoded.ljust(128, b'\0')
+            mrl.materials[index].param_hash = all_hashes[slot]
+    baked_model, baked_mrl = bytes(out), mrl.patch_bytes()
+    if replacement is not None:
+        target = next(e for e in entries if e['body'].startswith(b'TEX\0')
+                      and _path_key(e['name']) == _path_key(base_path))
+        _replace_body(target, replacement)
+    _replace_body(model, baked_model)
+    _replace_body(material, baked_mrl)
+    return len(visible)
+
+def _replace_body(entry, body):
+    new = make_entry(entry['name'], body)
+    for field in ('body', 'raw', 'csz', 'flag', 'zlib', 'flag_comp', 'compressed_for'):
+        entry[field] = new[field]
+
+def _atomic_write(path, body):
+    path = Path(path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix='.tmp', delete=False) as fh:
+        temp = Path(fh.name)
+    try:
+        temp.write_bytes(body)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+def _bone_section(body):
+    if body.startswith(b'MOD\0') and len(body) >= 0x40:
+        start, _groups, end = struct.unpack_from('<III', body, 0x24)
+        if 0 < start <= end <= len(body):
+            return body[start:end]
+    return None
+
+def _archive_bones(arc):
+    return {e['name']: _bone_section(e['body']) or e['body']
+            for e in arc['entries'] if e['body'].startswith(b'MOD\0')}
 
 def run_gui(initial=None):
     import tkinter as tk
@@ -191,8 +414,8 @@ def run_gui(initial=None):
     if _env_theme in THEMES:
         cfg['theme'] = _env_theme
     pal = THEMES[cfg['theme']]
-    state = {'path': None, 'arc': None, 'dirty': False, 'mat_tmp': None,
-             'mat_entry': None, 'banner_img': None}
+    state = {'path': None, 'arc': None, 'dirty': False, 'mat_editor': None,
+             'mat_entry_obj': None, 'banner_img': None}
 
     try:
         ME._enable_dpi_awareness()
@@ -307,7 +530,7 @@ def run_gui(initial=None):
     tab_info = ttk.Frame(nb, padding=10)
     tab_mat = ttk.Frame(nb, padding=6)
     nb.add(tab_info, text='条目信息')
-    nb.add(tab_mat, text='材质编辑')
+    nb.add(tab_mat, text='模型与材质')
 
     tab_anim = ttk.Frame(nb, padding=8)
 
@@ -362,18 +585,10 @@ def run_gui(initial=None):
                 AT.MFX = None
 
             def _tex(nm):
-                try:
-                    for _e in state['arc']['entries']:
-                        if _e['body'][:4] == b'TEX\x00':
-                            base = _e['name'].split('\\')[-1]
-                            if base and nm and (base == nm or base in nm or nm in base):
-                                return _e['body']
-                except Exception:
-                    return None
-                return None
+                return _texture_body(state['arc']['entries'], nm)
 
             AT.TimelineWindow(root, f, sel,
-                              on_apply=lambda: (_anim_refresh(), say(
+                              on_apply=lambda: (_anim_apply_to_entry(), _anim_refresh(), say(
                                   '时间轴已写入内存', pal['warn'])),
                               tex_provider=_tex,
                               on_save=do_anim_commit)
@@ -381,27 +596,8 @@ def run_gui(initial=None):
             messagebox.showerror('时间轴', str(exc))
 
     def do_anim_commit():
-        f = state.get('anim_mrl')
-        if not f:
-            messagebox.showinfo('保存', '没有可写回的材质')
-            return
-        try:
-            body = f.patch_bytes()
-        except Exception as exc:
-            messagebox.showerror('保存', str(exc))
-            return
-        ent = state.get('anim_entry')
-        if not ent:
-            messagebox.showinfo('保存', '找不到 arc 里的 mrl 条目')
-            return
-        ent['body'] = body
-        ent['csize'] = len(body)
-        ent['flag'] = 0x40000000 | len(body)
-        if state.get('path'):
+        if _anim_apply_to_entry():
             do_save_inplace()
-        else:
-            say('已写回内存（未保存到磁盘：arc 还没存过）', pal['warn'])
-        do_refresh(state.get('path'), None, None) if 'do_refresh' in dir() else None
 
     anim_host = ttk.Frame(tab_anim)
     anim_host.pack(fill='both', expand=True, pady=(6, 0))
@@ -435,20 +631,17 @@ def run_gui(initial=None):
     def _anim_apply_to_entry():
         e = state.get('anim_entry')
         f = state.get('anim_mrl')
-        if not e or not f:
-            return
+        if not e or not f or not any(x is e for x in state['arc']['entries']):
+            return False
         try:
-            e['body'] = bytes(f.raw)
-            e['csize'] = len(e['body'])
-            e['flag'] = 0x40000000 | len(e['body'])
-            state['dirty'] = True
+            _replace_body(e, f.patch_bytes())
+        except Exception as exc:
+            messagebox.showerror('动画写入失败', str(exc))
+            return False
+        state['dirty'] = True
+        if state.get('mat_entry_obj') is e:
             state['anim_dirty_entry'] = True
-            tmp = state.get('mat_tmp')
-            if tmp and state.get('mat_entry') == e.get('name'):
-                with open(tmp, 'wb') as fh:
-                    fh.write(e['body'])
-        except Exception:
-            pass
+        return True
 
     def _anim_mount(*_a):
         for _w in anim_host.winfo_children():
@@ -470,15 +663,7 @@ def run_gui(initial=None):
                 AT.MFX = None
 
             def _tex(nm):
-                try:
-                    for _e in state['arc']['entries']:
-                        if _e['body'][:4] == b'TEX\x00':
-                            base = _e['name'].split('\\')[-1]
-                            if base and nm and (base == nm or base in nm or nm in base):
-                                return _e['body']
-                except Exception:
-                    pass
-                return None
+                return _texture_body(state['arc']['entries'], nm)
 
             panel = AT.TimelinePanel(anim_host, f, sel,
                                      on_save=do_anim_commit,
@@ -720,11 +905,10 @@ def run_gui(initial=None):
         except Exception:
             pass
         _tex_prev_holder[0] = None
-        det.configure(state='normal')
-        name = (e.get('name') or '').lower()
-        body = e.get('body') or b''
+        body = e['body'] if e else b''
         if body[:4] != b'TEX\x00':
             return
+        det.configure(state='normal')
         try:
             try:
                 _avail = max(180, min(420, det.winfo_width() - 46))
@@ -735,6 +919,7 @@ def run_gui(initial=None):
             import traceback
             traceback.print_exc()
             det.insert('end', "\n[贴图预览失败] %s\n" % exc, 'v')
+            det.configure(state='disabled')
             return
         lbl = tk.Label(det, image=img, background=pal['panel'])
         lbl.image = img
@@ -769,6 +954,9 @@ def run_gui(initial=None):
 
     def _show(e):
         state['cur'] = e
+        enabled = 'normal' if e and kind_label(e) == 'MOD' else 'disabled'
+        for button in (atlas_button, atlas_replace):
+            button.configure(state=enabled)
         det.configure(state='normal')
         det.delete('1.0', 'end')
         if e:
@@ -794,11 +982,13 @@ def run_gui(initial=None):
             import traceback
             traceback.print_exc()
 
-    def refresh(path=None, data=None, select_name=None):
-        tree.delete(*tree.get_children())
+    def refresh(path=None, data=None, select_name=None, select_entry=None):
         if path:
+            parsed = parse_arc(data if data is not None else Path(path).read_bytes())
             state['path'] = path
-            state['arc'] = parse_arc(data if data is not None else open(path, 'rb').read())
+            state['arc'] = parsed
+            state['source_bones'] = _archive_bones(parsed)
+            state['sidecar_current'] = True
             state['dirty'] = False
             try:
                 for _e in state['arc']['entries']:
@@ -820,11 +1010,10 @@ def run_gui(initial=None):
                         ME.mod_material_names(_e['body'])
             except Exception:
                 pass
-            state['mat_tmp'], state['mat_entry'] = None, None
-            for w in list(tab_mat.winfo_children()):
-                if w is not matbar:
-                    w.destroy()
+            close_editor()
+            nb.select(tab_info)
             head_file.config(text=os.path.basename(path))
+        tree.delete(*tree.get_children())
         a = state['arc']
         if not a:
             return
@@ -855,11 +1044,11 @@ def run_gui(initial=None):
                                tags=tuple(tags))
             a['map'][leaf] = e
             shown += 1
-            if select_name and e['name'] == select_name:
+            if e is select_entry or (select_entry is None and select_name and e['name'] == select_name):
                 tree.selection_set(leaf)
                 tree.see(leaf)
                 _show(e)
-        if not select_name and a['map']:
+        if not tree.selection() and a['map']:
             first = next(iter(a['map']))
             tree.selection_set(first)
             _show(a['map'][first])
@@ -881,7 +1070,7 @@ def run_gui(initial=None):
         p = filedialog.askopenfilename(title='打开 .arc',
                                        filetypes=[('MT Framework arc', '*.arc'),
                                                   ('所有文件', '*.*')])
-        if not p:
+        if not p or not confirm_discard('打开另一个 ARC'):
             return
         if cfg.get('animations'):
             prog.place(relx=0, rely=1.0, relwidth=1.0, anchor='sw', height=4)
@@ -891,6 +1080,7 @@ def run_gui(initial=None):
             refresh(path=p)
         except Exception as exc:
             messagebox.showerror('打开失败', str(exc))
+            return
         finally:
             if cfg.get('animations'):
                 prog.stop()
@@ -914,21 +1104,22 @@ def run_gui(initial=None):
         if not e:
             return
         p = filedialog.askopenfilename(title='用哪个文件替换「%s」' % (e['name'] + kind_of(e)))
-        if not p:
+        if not p or not commit_editor():
             return
-        data = open(p, 'rb').read()
-
         try:
-            if e.get('body'):
-                data = _merge_anim_into(data, e['body'])
-        except Exception:
-            pass
-        e['body'], e['zlib'], e['flag_comp'] = data, True, True
-        e['raw'] = zlib.compress(data, 9)
+            data = Path(p).read_bytes()
+            if e['body'][:4] in EXT and data[:4] != e['body'][:4]:
+                raise ValueError('替换文件与当前条目的资源类型不同')
+            data = _merge_anim_into(data, e['body'])
+            _replace_body(e, data)
+        except Exception as exc:
+            messagebox.showerror('替换失败', str(exc))
+            return
         state['dirty'] = True
-        refresh(select_name=e['name'])
-        say('已替换「%s」为 %s（未保存）' % (os.path.basename(p), human(len(data))),
-            pal['warn'])
+        refresh(select_entry=e)
+        if state.get('mat_entry_obj') is e:
+            do_open_mat(e, commit=False)
+        say('已替换「%s」（未保存）' % os.path.basename(p), pal['warn'])
 
     def _ask_entry_name(prompt, initial):
         return simpledialog.askstring('arc 条目', prompt, initialvalue=initial,
@@ -940,6 +1131,9 @@ def run_gui(initial=None):
             return None
         try:
             f = ME.MrlFile(data=mrl_e['body'])
+            for texture in f.textures:
+                if _path_key(texture['name']) == _path_key(name):
+                    return texture['index']
             idx = f.add_texture_entry(name)
             new = bytes(f.patch_bytes())
             mrl_e['body'], mrl_e['zlib'], mrl_e['flag_comp'] = new, True, True
@@ -953,6 +1147,8 @@ def run_gui(initial=None):
             return None
 
     def _add_files(paths, names=None):
+        if not commit_editor():
+            return [], []
         a = state['arc']
         cur = _sel()
         ddir = cur['name'].rsplit('\\', 1)[0] if (cur and '\\' in cur['name']) else ''
@@ -977,11 +1173,14 @@ def run_gui(initial=None):
             except ValueError as exc:
                 messagebox.showerror('条目名', str(exc))
                 continue
-            if any(x['name'] == nm for x in a['entries']):
+            match = [x for x in a['entries'] if _path_key(x['name']) == _path_key(nm)
+                     and x['hash'] == arc_hash_for(data)]
+            if match:
                 if not messagebox.askyesno('条目已存在', '「%s」已存在，覆盖它？' % nm):
                     continue
-                a['entries'] = [x for x in a['entries'] if x['name'] != nm]
-            a['entries'].append(make_entry(nm, data))
+                _replace_body(match[0], data)
+            else:
+                a['entries'].append(make_entry(nm, data))
             added.append(nm)
             if data[:4] == b'TEX\x00':
                 i = _hook_tex_into_mrl(a, nm)
@@ -989,6 +1188,8 @@ def run_gui(initial=None):
                     hooked.append((nm, i + 1))
         if added:
             state['dirty'] = True
+            if state.get('mat_entry_obj') is not None:
+                do_open_mat(state['mat_entry_obj'], commit=False)
             refresh(select_name=added[-1])
             extra = ''
             if hooked:
@@ -1022,7 +1223,8 @@ def run_gui(initial=None):
             return
         if nm == e['name']:
             return
-        if any(x is not e and x['name'] == nm for x in state['arc']['entries']):
+        if any(x is not e and _path_key(x['name']) == _path_key(nm) and x['hash'] == e['hash']
+               for x in state['arc']['entries']):
             messagebox.showerror('改名', '「%s」已经存在' % nm)
             return
         old = e['name']
@@ -1040,7 +1242,9 @@ def run_gui(initial=None):
                                    '删掉「%s」（%s）？\n\n保存后才会真正从 arc 里消失。'
                                    % (e['name'], human(len(e['body'])))):
             return
-        state['arc']['entries'] = [x for x in state['arc']['entries'] if x is not e]
+        if state.get('mat_entry_obj') is e:
+            close_editor()
+        state['arc']['entries'].remove(e)
         state['dirty'] = True
         refresh()
         say('已删除「%s」（未保存）' % e['name'], pal['warn'])
@@ -1061,42 +1265,63 @@ def run_gui(initial=None):
             pal['accent2'])
 
     def do_save(path=None):
-        if not state['arc']:
-            return
+        if not state['arc'] or not commit_editor():
+            return False
         p = path or filedialog.asksaveasfilename(title='另存为', defaultextension='.arc',
                                                  filetypes=[('MT Framework arc', '*.arc')])
         if not p:
-            return
+            return False
+        source = Path(state['path'])
+        dest = Path(p)
+        inplace = dest.resolve() == source.resolve()
+        sidecar = Path(str(source) + '.mtbones.json')
+        same_bones = _archive_bones(state['arc']) == state['source_bones']
+        backup = None
         try:
             out = build_arc(state['arc'])
+            if inplace:
+                mode = cfg.get('backup', 'single')
+                if mode != 'none' and source.is_file():
+                    suffix = '.bak_' + time.strftime('%Y%m%d_%H%M%S') if mode == 'stamp' else '.bak'
+                    backup = Path(str(source) + suffix)
+                    shutil.copyfile(source, backup)
+            _atomic_write(dest, out)
         except Exception as exc:
-            messagebox.showerror('打包失败', str(exc))
-            return
-        open(p, 'wb').write(out)
-        refresh(path=p, data=out)
-        say('已保存 %s（%s）' % (os.path.basename(p), human(len(out))), pal['ok'])
+            messagebox.showerror('保存失败', str(exc))
+            return False
+        note = '已保存 %s（%s）' % (dest.name, human(len(out)))
+        if backup:
+            note += '，备份 ' + backup.name
+        sidecar_current = same_bones and state['sidecar_current']
+        if sidecar.is_file() and not inplace:
+            if sidecar_current:
+                try:
+                    _atomic_write(str(dest) + '.mtbones.json', sidecar.read_bytes())
+                    note += '，已复制骨骼尾端文件'
+                except OSError as exc:
+                    sidecar_current = False
+                    messagebox.showwarning('骨骼尾端文件复制失败', str(exc))
+            else:
+                note += '，模型骨骼数据已变化'
+        state['path'] = str(dest)
+        state['dirty'] = False
+        state['source_bones'] = _archive_bones(state['arc'])
+        state['sidecar_current'] = sidecar_current
+        for e in state['arc']['entries']:
+            e['flag_comp'] = e['zlib']
+            e['flag'] = (0x40000000 if e['zlib'] else 0) | len(e['body'])
+        head_file.config(text=dest.name)
+        refresh(select_entry=state.get('cur'))
+        say(note, pal['ok'])
+        return True
 
     def do_save_as():
-        do_save()
+        return do_save()
 
     def do_save_inplace():
-        if not state['path']:
-            return
-        _mode = str(cfg.get('backup', 'single'))
-        if _mode == 'none':
-            bak = None
-        elif _mode == 'stamp':
-            bak = state['path'] + '.bak_' + time.strftime('%Y%m%d_%H%M%S')
-        else:
-            bak = state['path'] + '.bak'
-        try:
-            if bak:
-                shutil.copyfile(state['path'], bak)
-        except Exception as exc:
-            messagebox.showerror('备份失败', str(exc))
-            return
-        do_save(state['path'])
-        say('已原地保存（备份 %s）' % (os.path.basename(bak) if bak else '（未备份）'), pal['ok'])
+        if state['path']:
+            return do_save(state['path'])
+        return False
 
     def _expand_all(open_=True):
         def walk(iid):
@@ -1126,92 +1351,155 @@ def run_gui(initial=None):
             pass
 
     def _on_tab(ev=None):
-        mat = nb.index('current') in (1, 2)
-        try:
-            root.after(40, lambda: _set_wide(mat))
-        except Exception:
-            pass
-        if nb.index('current') == 1 and state.get('anim_dirty_entry'):
-            try:
-                if state.get('mat_entry_obj'):
-                    do_open_mat(state['mat_entry_obj'])
-                    state['anim_dirty_entry'] = False
-            except Exception:
-                pass
-        if nb.index('current') == 2:
-            try:
-                for _e in state['arc']['entries']:
-                    if _e['body'][:4] == b'MRL\x00':
-                        state['anim_entry'] = _e
-                        state['anim_mrl'] = ME.MrlFile(data=_e['body'])
-                        break
-                _anim_refresh()
-                _anim_mount()
-            except Exception:
-                pass
+        selected = nb.index('current')
+        if selected == 1 and state.get('anim_dirty_entry'):
+            e = state.get('mat_entry_obj')
+            if e is not None:
+                do_open_mat(e, commit=False)
+        if selected == 2 and state['arc'] and commit_editor():
+            e = state.get('mat_entry_obj')
+            if e is None:
+                e = next((x for x in state['arc']['entries'] if kind_label(x) == 'MRL'), None)
+            state['anim_entry'] = e
+            state['anim_mrl'] = ME.MrlFile(data=e['body']) if e else None
+            _anim_refresh()
+            _anim_mount()
+        mat = selected in (1, 2)
         _set_wide(mat)
         if mat:
-            for _ms in (50, 300):
-                root.after(_ms, lambda: _recolor(tab_mat, pal))
+            root.after(50, lambda: _recolor(tab_mat, pal))
 
     nb.bind('<<NotebookTabChanged>>', _on_tab)
 
-    def do_open_mat(entry=None):
-        e = entry or _sel()
-        if not e or kind_label(e) != 'MRL':
-            messagebox.showinfo('材质编辑', '先在左边选一个 .mrl 条目（蓝色）')
-            return
+    def close_editor():
+        state['mat_editor'] = None
+        state['mat_entry_obj'] = None
+        state['anim_dirty_entry'] = False
         for w in list(tab_mat.winfo_children()):
             if w is not matbar:
                 w.destroy()
-        tmp = os.path.join(os.environ.get('TEMP', '.'),
-                           'workshop_%d.mrl' % int(time.time() * 1000))
-        open(tmp, 'wb').write(e['body'])
-        state['mat_tmp'], state['mat_entry'] = tmp, e['name']
+
+    def commit_editor():
+        getter = state.get('mat_editor')
+        e = state.get('mat_entry_obj')
+        if not getter or not e or state.get('anim_dirty_entry'):
+            return True
+        f = getter()
+        if f is None:
+            return True
+        try:
+            data = f.patch_bytes()
+            if data != e['body']:
+                _replace_body(e, data)
+                state['dirty'] = True
+        except Exception as exc:
+            messagebox.showerror('材质修改无法写入', str(exc))
+            return False
+        return True
+
+    def confirm_discard(action):
+        if not commit_editor():
+            return False
+        return not state['dirty'] or messagebox.askyesno(
+            '未保存', f'当前 ARC 有改动。放弃改动并{action}吗？', parent=root)
+
+    def do_open_mat(entry=None, commit=True):
+        e = entry or _sel()
+        if e and kind_label(e) == 'MOD':
+            e = _related(state['arc']['entries'], e, b'MRL\0')
+        if not e or kind_label(e) != 'MRL':
+            messagebox.showinfo('模型与材质', '请选择一个 MRL，或有唯一对应 MRL 的 MOD')
+            return
+        if commit and not commit_editor():
+            return
+        if commit and state.get('mat_entry_obj') is e and not state.get('anim_dirty_entry'):
+            nb.select(tab_mat)
+            return
+        close_editor()
+        entries = state['arc']['entries']
         state['mat_entry_obj'] = e
-        state['mat_body_hash'] = hash(bytes(e['body']))
-        state['anim_dirty_entry'] = False
 
-        try:
-            _dir = os.path.dirname(e['name'])
-            for _x in state['arc']['entries']:
-                if (_x.get('name') or '').lower().endswith('.mod') and \
-                        os.path.dirname(_x['name']) == _dir:
-                    ME.register_names_from_mod_bytes(_x['body'])
-        except Exception:
-            pass
+        def arc_model():
+            model = _related(entries, e, b'MOD\0')
+            if model is None:
+                raise ValueError('找不到唯一对应的 ARC 模型')
+            def apply(data, original):
+                if (state.get('mat_entry_obj') is not e or model['body'] != original
+                        or not any(x is model for x in state['arc']['entries'])):
+                    raise ValueError('ARC 模型已变化，请重新打开网格列表')
+                _replace_body(model, data)
+                state['dirty'] = True
+                refresh(select_entry=model)
+                say('已更新网格材质，保存 ARC 时一起写入', pal['warn'])
+            return model['name'] + '.mod', model['body'], apply
+
+        ME.set_tex_provider(lambda name: _texture_body(entries, name))
+        state['mat_editor'] = ME.run_gui(e['name'] + '.mrl', parent=tab_mat,
+                                          initial_data=e['body'], arc_model=arc_model)
         nb.select(tab_mat)
-        try:
-            import texview as _tv
-        except Exception:
-            _tv = None
-        if _tv and hasattr(ME, 'set_tex_provider'):
-            def _tex_provider(name):
-                try:
-                    for _e in state['arc']['entries']:
-                        if not _e.get('body', b'')[:4] == b'TEX\x00':
-                            continue
-                        base = _e.get('name', '').split('\\')[-1]
-                        if base and name and (base == name or base in name or name in base):
-                            return _e['body']
-                    for _e in state['arc']['entries']:
-                        if _e.get('body', b'')[:4] == b'TEX\x00':
-                            return _e['body']
-                except Exception:
-                    pass
-                return None
-            ME.set_tex_provider(_tex_provider)
-        ME.run_gui(tmp, parent=tab_mat)
-
         apply_theme(cfg['theme'])
         _recolor(tab_mat, pal)
-        for _ms in (150, 400, 900):
-            root.after(_ms, lambda: _recolor(tab_mat, pal))
         root.update_idletasks()
         if root.winfo_width() < 1200 or root.winfo_height() < 720:
             root.geometry('%dx%d' % (max(root.winfo_width(), 1320),
                                      max(root.winfo_height(), 820)))
-        say('已打开 %s.mrl（改完点「回读 mrl 到 arc」）' % e['name'], pal['accent2'])
+        say('已打开 %s，保存 ARC 时会一起写入材质修改' % (e['name'] + '.mrl'), pal['accent2'])
+
+    def do_apply_atlas(replace_model=False):
+        model = _sel()
+        if model is None or kind_label(model) != 'MOD':
+            messagebox.showinfo('套用图集', '请在左侧选中目标 MOD')
+            return
+        entries = state['arc']['entries']
+        material = _related(entries, model, b'MRL\0')
+        if material is None:
+            messagebox.showerror('套用图集', '找不到唯一对应的 MRL')
+            return
+        new_path = None
+        if replace_model:
+            new_path = filedialog.askopenfilename(title='选择已重排图集 UV 的 MOD',
+                                                  filetypes=[('模型', '*.mod *.mod.new')])
+            if not new_path:
+                return
+        hint = Path(state['path']).with_suffix('.tex')
+        hint = hint.with_name(hint.stem + '_atlas.tex')
+        tex_path = filedialog.askopenfilename(title='选择 Blender 导出的图集 TEX',
+                                              initialdir=str(hint.parent),
+                                              initialfile=hint.name if hint.is_file() else '',
+                                              filetypes=[('贴图', '*.tex')])
+        if not tex_path or not commit_editor():
+            return
+        try:
+            new_mod = Path(new_path).read_bytes() if new_path else None
+            tex_entry, mrl, bindings = plan_atlas(entries, model, material,
+                                                  Path(tex_path).read_bytes(), new_mod,
+                                                  prefer_existing=True)
+        except Exception as exc:
+            messagebox.showerror('套用图集失败', str(exc))
+            return
+        names = '\n'.join(name for name, _, _ in bindings[:12])
+        if len(bindings) > 12:
+            names += f'\n… 共 {len(bindings)} 个材质'
+        question = '将这些模型材质的基础贴图指向图集。请确认模型的 UV 已重排。\n\n' + names
+        existing_tex = next((e for e in entries if e['hash'] == tex_entry['hash']
+                             and _path_key(e['name']) == _path_key(tex_entry['name'])), None)
+        if existing_tex is not None:
+            question += '\n\n将替换此 ARC 的原基础贴图，引用同一条贴图的材质会一起换图。'
+        if any(animated for _, _, animated in bindings):
+            question += '\n\n部分材质含动画。请检查 UV 动画是否仍在图集区域内。'
+        if not messagebox.askokcancel('套用图集', question, parent=root):
+            return
+        if new_mod is not None:
+            _replace_body(model, new_mod)
+        _replace_body(material, mrl)
+        if existing_tex is None:
+            entries.insert(entries.index(material), tex_entry)
+        else:
+            existing_tex.update(tex_entry)
+        state['dirty'] = True
+        refresh(select_entry=model)
+        do_open_mat(material, commit=False)
+        say(f'已套用图集到 {len(bindings)} 个材质，保存 ARC 时一起写入', pal['ok'])
 
     def _merge_anim_into(data, src_body):
         try:
@@ -1234,50 +1522,6 @@ def run_gui(initial=None):
             return dst.patch_bytes()
         except Exception:
             return bytes(dst.raw)
-
-    def do_readback():
-        if not state.get('mat_tmp') or not os.path.exists(state['mat_tmp']):
-            messagebox.showinfo('回读', '先在「材质编辑」页打开一个 mrl')
-            return
-        name = state.get('mat_entry')
-        e = None
-        for ent2 in (state['arc']['entries'] if state['arc'] else []):
-            if ent2['name'] == name and kind_label(ent2) == 'MRL':
-                e = ent2
-                break
-        if e is None:
-            messagebox.showinfo('回读', '找不到对应的 arc 条目')
-            return
-        data = None
-        try:
-            if getattr(ME, 'ACTIVE_FILE', None) is not None:
-                data = bytes(ME.ACTIVE_FILE.raw)
-        except Exception:
-            data = None
-        if not data:
-            data = None
-        try:
-            if getattr(ME, 'ACTIVE_FILE', None) is not None:
-                _af = ME.ACTIVE_FILE
-                try:
-                    data = _af.patch_bytes()
-                except Exception:
-                    data = bytes(_af.raw)
-        except Exception:
-            data = None
-        if not data:
-            data = open(state['mat_tmp'], 'rb').read()
-        else:
-            try:
-                with open(state['mat_tmp'], 'wb') as _fh:
-                    _fh.write(data)
-            except Exception:
-                pass
-        e['body'], e['zlib'], e['flag_comp'] = data, True, True
-        e['raw'] = zlib.compress(data, 9)
-        state['dirty'] = True
-        refresh(select_name=name)
-        say('已回读 mrl 到 arc（%s，未保存）' % human(len(data)), pal['warn'])
 
     def open_settings():
         win = tk.Toplevel(root)
@@ -1372,8 +1616,7 @@ def run_gui(initial=None):
         win.protocol('WM_DELETE_WINDOW', do_close)
 
     def _on_close():
-        if state['dirty'] and not messagebox.askyesno(
-                '未保存', 'arc 有改动还没保存，确定退出吗？'):
+        if not confirm_discard('退出'):
             return
         save_settings(cfg)
         root.destroy()
@@ -1430,17 +1673,13 @@ def run_gui(initial=None):
     mkbtn(ops, '编辑材质', do_open_mat)
     mkbtn(ops, '修复压缩位', do_fix)
 
-    mkbtn(matbar, '打开选中的 mrl', do_open_mat)
-    mkbtn(matbar, '回读 mrl 到 arc', do_readback)
-
-    def do_readback_save():
-        do_readback()
-        if state.get('dirty'):
-            do_save_inplace()
-
-    mkbtn(matbar, '写回并保存 arc', do_readback_save)
-    tk.Label(matbar, text='（双击蓝色 mrl 也能打开；双击 .tex 看图）',
-             background=pal['panel'], foreground=pal['dim']).pack(side='left', padx=8)
+    mkbtn(matbar, '打开选中的模型 / 材质', do_open_mat)
+    mkbtn(matbar, '保存 ARC', do_save_inplace)
+    atlas_ops = ttk.Frame(tab_info)
+    atlas_ops.pack(side='bottom', fill='x', pady=(3, 0), after=ops)
+    atlas_button = mkbtn(atlas_ops, '套用图集 TEX…', do_apply_atlas)
+    atlas_replace = mkbtn(atlas_ops, '替换模型并套用图集…', lambda: do_apply_atlas(True))
+    _show(state.get('cur'))
 
     tree.bind('<<TreeviewSelect>>', lambda ev: _show(_sel()))
     def do_double(_ev=None):

@@ -2,15 +2,13 @@
 
 《怪物猎人 XX / GU》的 arc / mrl / tex 编辑工具，纯 Python + tkinter，不需要装额外依赖。
 
-当前版本：**5.7.0**（附带 ArcTool 1.0.0）
+当前版本 **5.8.6**，附带 ArcTool。
 
-> 本仓库有两个分支：
-> - `main`：带完整注释的源码（开发用）
-> - `clean`：**去注释 / 去 docstring** 的发布版（默认分支，可直接运行）
->
-> 两版功能一致；去注释版上 `python MrlEditor.py --selftest` 同样返回 `SELFTEST: ALL OK`。
+仓库默认分支 `clean` 提供可直接运行的发布版。
 
 ## 运行
+
+从 [Releases](https://github.com/Daozaa/MHGU_Workshop/releases/latest) 下载 `MHGU_Workshop_5.8.6_clean.zip`。解压后双击「启动工坊.bat」，也可以在 `MHGUWorkshop` 目录运行以下命令。
 
 ```bash
 python MHGUWorkshop.py
@@ -24,6 +22,8 @@ python MHGUWorkshop.py
 | --- | --- |
 | arc 浏览器 | 打开 / 另存 `.arc`；条目**新增 / 改名 / 删除 / 替换**；按 magic 自动算官方 hash；大条目表自动后推数据区 |
 | 材质编辑（MrlEditor） | MRL 材质、贴图槽号、参数块、着色器常量 |
+| 模型与图集 | 替换 MOD 并套用独立 TEX，优先复用当前 ARC 的基础贴图路径并核对引用 |
+| 平光与透明 | 平光、半透明常规材质预设和 DXT5 贴图 Alpha 调整 |
 | 材质效果 | 复制 / 粘贴效果、存为预设；「透明呼吸」一键预设；动画块复制粘贴 |
 | 动画时间轴 | UV1/UV2 动画、按比例改帧数、铺满总帧数、逐帧平滑、实时预览 |
 | 贴图 | `.tex` 查看与导出（DXT1 / DXT5 / ATI1，含 mip / swizzle） |

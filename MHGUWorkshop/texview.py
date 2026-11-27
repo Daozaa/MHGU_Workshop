@@ -1,5 +1,6 @@
 import struct
 import zlib
+from functools import lru_cache
 
 MAGIC = b"TEX\x00"
 VERSION_MHGU = 160
@@ -327,6 +328,29 @@ def _encode_alpha_block(alphas):
                 bd, best = d, k
         bits |= best << (3 * i)
     return bytes([a0, a1]) + bits.to_bytes(6, "little")
+
+def scale_dxt5_alpha(data, percent):
+    if not isinstance(percent, int) or not 0 <= percent <= 100:
+        raise ValueError("Alpha 比例必须为 0～100 的整数")
+    info = parse_tex(data)
+    if info.format_id != 0x17:
+        raise ValueError("缩放 Alpha 需要 DXT5（BC3）贴图")
+    end = info.header_size + info.overall
+    if (end > len(data) or sum(len(raw) for _, _, raw in info.mips) != info.overall
+            or any(not raw or len(raw) % 16 for _, _, raw in info.mips)):
+        raise ValueError("DXT5 mip 数据不完整或未按块对齐")
+    if percent == 100:
+        return data
+
+    @lru_cache(maxsize=8192)
+    def scale_block(block):
+        alpha = [(value * percent + 50) // 100 for value in _bc4_channel(block)]
+        return _encode_alpha_block(alpha)
+
+    output = bytearray(data)
+    for offset in range(info.header_size, end, 16):
+        output[offset:offset + 8] = scale_block(data[offset:offset + 8])
+    return bytes(output)
 
 def _encode_color_block(px):
     cols = [(p[0], p[1], p[2]) for p in px]
