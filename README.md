@@ -2,13 +2,13 @@
 
 《怪物猎人 XX / GU》的 arc / mrl / tex 编辑工具，纯 Python + tkinter，不需要装额外依赖。
 
-当前版本 **5.8.6**，附带 ArcTool。
+当前版本 **5.8.7**，附带 ArcTool。
 
 仓库默认分支 `clean` 提供可直接运行的发布版。
 
 ## 运行
 
-从 [Releases](https://github.com/Daozaa/MHGU_Workshop/releases/latest) 下载 `MHGU_Workshop_5.8.6_clean.zip`。解压后双击「启动工坊.bat」，也可以在 `MHGUWorkshop` 目录运行以下命令。
+从 [Releases](https://github.com/Daozaa/MHGU_Workshop/releases/latest) 下载 `MHGU_Workshop_5.8.7_clean.zip`。解压后双击「启动工坊.bat」，也可以在 `MHGUWorkshop` 目录运行以下命令。
 
 ```bash
 python MHGUWorkshop.py

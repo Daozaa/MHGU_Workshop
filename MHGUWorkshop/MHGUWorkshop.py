@@ -9,7 +9,7 @@ import zlib
 from pathlib import Path
 
 APP_NAME = 'MHGU 工坊'
-APP_VER = '5.8.6'
+APP_VER = '5.8.7'
 MAGIC = b'ARC\x00'
 NAME_LEN = 64
 ENTRY_LEN = 80
@@ -193,13 +193,17 @@ def _related(entries, entry, magic):
             return candidates[0] if len(candidates) == 1 else None
     return None
 
-def _texture_body(entries, name):
+def _texture_entry(entries, name):
     key = _path_key(name)
     textures = [e for e in entries if e['body'].startswith(b'TEX\0')]
     matches = [e for e in textures if _path_key(e['name']) == key]
     if not matches and '\\' not in key:
         matches = [e for e in textures if _path_key(e['name']).rsplit('\\', 1)[-1] == key]
-    return matches[0]['body'] if len(matches) == 1 else None
+    return matches[0] if len(matches) == 1 else None
+
+def _texture_body(entries, name):
+    entry = _texture_entry(entries, name)
+    return entry['body'] if entry is not None else None
 
 def plan_atlas(entries, model, material, texture, new_model=None, *, prefer_existing=False):
     import MrlEditor as ME
@@ -255,6 +259,8 @@ def plan_atlas(entries, model, material, texture, new_model=None, *, prefer_exis
             existing = [e for e in entries if e['body'].startswith(b'TEX\0')
                         and _path_key(e['name']) == key]
             if len(existing) == 1 and key.startswith(stem):
+                if existing[0].get('compressed_for') is existing[0]['body'] and existing[0]['body'] == texture:
+                    return dict(existing[0]), material['body'], bindings
                 return make_entry(existing[0]['name'], texture), material['body'], bindings
 
     prefix = material['name'].replace('/', '\\').rpartition('\\')[0]
@@ -333,7 +339,7 @@ def prepare_character_materials(entries, model, *, opaque_template=None, translu
         old_slot = next(iter(used))
         path = mrl.textures[old_slot - 1]['name']
         if _path_key(path) != _path_key(base_path):
-            replacement = _texture_body(entries, path)
+            replacement = _texture_entry(entries, path)
             if replacement is None:
                 raise ValueError('当前可见材质的图集并未写进 ARC')
     for slot, index in indices.items():
@@ -367,13 +373,17 @@ def prepare_character_materials(entries, model, *, opaque_template=None, translu
     if replacement is not None:
         target = next(e for e in entries if e['body'].startswith(b'TEX\0')
                       and _path_key(e['name']) == _path_key(base_path))
-        _replace_body(target, replacement)
+        _replace_body(target, replacement['body'], compressed_source=replacement)
     _replace_body(model, baked_model)
     _replace_body(material, baked_mrl)
     return len(visible)
 
-def _replace_body(entry, body):
-    new = make_entry(entry['name'], body)
+def _replace_body(entry, body, *, compressed_source=None):
+    if entry.get('compressed_for') is entry['body'] and entry['body'] == body:
+        return
+    new = compressed_source
+    if new is None or new.get('compressed_for') is not body:
+        new = make_entry(entry['name'], body)
     for field in ('body', 'raw', 'csz', 'flag', 'zlib', 'flag_comp', 'compressed_for'):
         entry[field] = new[field]
 
